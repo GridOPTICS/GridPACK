@@ -194,7 +194,13 @@ void gridpack::powerflow::PFAppModule::readNetwork(
           } else if (ver >= 36) {
             filetype = PTI36;
           } else if (ver >= 30) {
-            filetype = PTI33;  // Fallback: treat v30-v32 as v33
+            // record layouts differ from version 33, so do not guess
+            char ebuf[512];
+            snprintf(ebuf, sizeof(ebuf), "Network file %s is RAW version %d,"
+                " which is not supported. Convert it to version 33 or later.",
+                fname.c_str(), ver);
+            if (p_comm.rank() == 0) printf("%s\n", ebuf);
+            throw gridpack::Exception(ebuf);
           }
           if (filetype != PTI23 && !p_no_print) {
             char ioBuf2[128];
