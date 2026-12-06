@@ -15,6 +15,15 @@ functionality appears in the develop branch.
   - Dynamic Simulation
     - `dsf.x` runs `BusFault`, `LineStatus` and `GenStatus` events and
       inputs without events
+  - Power Flow
+    - Remote voltage regulation respects the reactive limits of the
+      regulating generators; the regulated bus is released at the limits
+    - A generator held at a reactive limit when the case is loaded keeps
+      that limit in later solves
+    - Power flow stops with a message for RAW versions 30 to 32, which are
+      not supported
+    - The linear solver tolerance defaults to 1.0e-12, so the solution no
+      longer stalls just above the power flow tolerance
 
 ## [3.7.0]
 - Added

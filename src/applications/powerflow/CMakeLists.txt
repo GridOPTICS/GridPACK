@@ -115,8 +115,28 @@ add_custom_command(
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gridpack.petscrc"
   )
 
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  COMMAND ${CMAKE_COMMAND}
+  -D INPUT:PATH="${GRIDPACK_DATA_DIR}/input/powerflow/input_14_remote_reg.xml"
+  -D OUTPUT:PATH="${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  -D PKG:STRING="${GRIDPACK_MATSOLVER_PKG}"
+  -P "${PROJECT_SOURCE_DIR}/cmake-modules/set_lu_solver_pkg.cmake"
+  DEPENDS "${GRIDPACK_DATA_DIR}/input/powerflow/input_14_remote_reg.xml"
+  )
+
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw"
+  COMMAND ${CMAKE_COMMAND} -E copy
+  ${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw
+  ${CMAKE_CURRENT_BINARY_DIR}
+  DEPENDS "${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw"
+  )
+
 add_custom_target(pf.x.input
   DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml
+  ${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw
   ${CMAKE_CURRENT_BINARY_DIR}/input_14.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_14_qlim.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_118.xml
@@ -137,4 +157,4 @@ install(TARGETS pf.x DESTINATION bin)
 # -------------------------------------------------------------
 gridpack_add_run_test("powerflow" pf.x "input_14.xml")
 gridpack_add_run_test("powerflow_qlim" pf.x "input_14_qlim.xml")
-
+gridpack_add_run_test("powerflow_remote_reg" pf.x "input_14_remote_reg.xml")
