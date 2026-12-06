@@ -63,6 +63,7 @@
 gridpack::powerflow::PFAppModule::PFAppModule(void)
 {
   p_no_print = false;
+  p_solverTolWarned = false;
 }
 
 /**
@@ -575,7 +576,16 @@ bool gridpack::powerflow::PFAppModule::solve()
 #else
     gridpack::math::LinearSolver solver(*J);
 #endif
+    solver.tolerance(1.0e-12);  // default, SolutionTolerance in the input overrides
     solver.configure(cursor);
+    // the solver must resolve steps smaller than the power flow tolerance
+    if (solver.tolerance() >= p_tolerance && !p_solverTolWarned
+        && p_comm.rank() == 0) {
+      printf("Warning: LinearSolver SolutionTolerance %g is not smaller"
+          " than the power flow tolerance %g; the solution can stall just"
+          " above the tolerance\n", solver.tolerance(), p_tolerance);
+      p_solverTolWarned = true;
+    }
     timer->stop(t_csolv);
 
     // First NR iteration
