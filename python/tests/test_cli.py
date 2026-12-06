@@ -189,7 +189,7 @@ def test_cli_ca_runs(ca_case):
     """A contingency that diverges is a finding, not a failed run."""
     r = _run("ca", "input_14.xml", "--no-timer", cwd=ca_case)
     assert r.returncode == 0, r.stderr[-2000:]
-    assert "LINE_2_3" in r.stdout and "GEN_2" in r.stdout
+    assert "LINE_2_3" in r.stdout and "LINE_1_2" in r.stdout
     assert "DIVERGENT" in r.stdout
 
 
@@ -205,7 +205,8 @@ def test_cli_ca_under_mpi_exits_zero(ca_case, require_mpiexec):
     assert r.returncode == 0, r.stderr[-2000:]
     assert "No reference bus found" not in r.stdout + r.stderr
     # gather() gives rank 0 every contingency, not just its own share.
-    for name in ("LINE_2_3", "LINE_6_13", "LINE_13_14", "GEN_2"):
+    for name in ("LINE_2_3", "LINE_6_13", "LINE_13_14", "GEN_2",
+                 "LINE_1_2"):
         assert name in r.stdout
 
 

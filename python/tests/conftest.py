@@ -154,18 +154,18 @@ def tests_data_dir(tmp_path_factory) -> Path:
                   d / "raw/IEEE14.raw")
 
 
-# ca.x on the in-repo input (FullBranchN1 + FullGeneratorN1), 2026-10-15.
+# ca.x on the in-repo input (FullBranchN1 + FullGeneratorN1), 2026-12-06.
 CA_AUTO_N1_STATUS = {
     "BR_1_2_BL": "DIVERGENT", "BR_1_5_BL": "BRANCH VIOLATION",
     "BR_2_3_BL": "BRANCH VIOLATION", "BR_2_4_BL": "BRANCH VIOLATION",
     "BR_2_5_BL": "OK", "BR_3_4_BL": "OK", "BR_4_5_BL": "OK",
     "BR_4_7_BL": "OK", "BR_4_9_BL": "OK", "BR_5_6_BL": "BRANCH VIOLATION",
     "BR_6_11_BL": "OK", "BR_6_12_BL": "OK",
-    "BR_6_13_BL": "BRANCH VIOLATION", "BR_7_8_BL": "DIVERGENT",
+    "BR_6_13_BL": "BRANCH VIOLATION", "BR_7_8_BL": "OK",
     "BR_7_9_BL": "OK", "BR_9_10_BL": "BRANCH VIOLATION", "BR_9_14_BL": "OK",
     "BR_10_11_BL": "OK", "BR_12_13_BL": "OK", "BR_13_14_B1": "OK",
     "BR_13_14_B2": "OK", "BR_13_14_B3": "OK",
-    "GN_1_1": "SLACK OVERLOAD", "GN_2_1": "DIVERGENT", "GN_3_1": "OK",
+    "GN_1_1": "SLACK OVERLOAD", "GN_2_1": "OK", "GN_3_1": "OK",
     "GN_6_1": "OK", "GN_8_1": "OK",
 }
 
@@ -207,7 +207,8 @@ def se_data_dir(tmp_path_factory) -> Path:
 
 # The shipped contingencies_14.xml names circuits B1/B2/B3, but every branch
 # in IEEE14.raw is "BL", so every contingency there comes back not-found.
-# These hit the real network: three branches plus one diverging generator.
+# These hit the real network: three branches, one generator and one branch
+# whose loss leaves no power flow solution.
 _CA_CONTINGENCIES = """<?xml version="1.0" encoding="utf-8"?>
 <ContingencyList>
   <Contingency_analysis>
@@ -236,21 +237,28 @@ _CA_CONTINGENCIES = """<?xml version="1.0" encoding="utf-8"?>
         <contingencyBuses>2</contingencyBuses>
         <contingencyGenerators>1</contingencyGenerators>
       </Contingency>
+      <Contingency>
+        <contingencyType>Line</contingencyType>
+        <contingencyName>LINE_1_2</contingencyName>
+        <contingencyLineBuses>1 2</contingencyLineBuses>
+        <contingencyLineNames>BL</contingencyLineNames>
+      </Contingency>
     </Contingencies>
   </Contingency_analysis>
 </ContingencyList>
 """
 
-# Statuses the four contingencies above produce at the default 0.9-1.1 band.
+# Statuses the five contingencies above produce at the default 0.9-1.1 band.
 # Cross-checked against ca.x on the same inputs: it reports a Branch Violation
 # for the first two, "No valid slack bus" for LINE_13_14 (setContingency
-# leaves no reference bus, which is what found=False means here), and
-# Divergent for GEN_2.
+# leaves no reference bus, which is what found=False means here), no
+# violation for GEN_2 and Divergent for LINE_1_2.
 CA_EXPECTED_STATUS = {
     "LINE_2_3": "BRANCH VIOLATION",
     "LINE_6_13": "BRANCH VIOLATION",
     "LINE_13_14": "NOT FOUND",
-    "GEN_2": "DIVERGENT",
+    "GEN_2": "OK",
+    "LINE_1_2": "DIVERGENT",
 }
 
 

@@ -344,8 +344,8 @@ def test_contingency_analysis_writes_calc_files(ca_case):
     assert r.returncode == 0, r.stderr[-2000:]
     assert (ca_case / "LINE_2_3.out").read_text().rstrip().endswith(
         "Branch Violation for contingency LINE_2_3")
-    assert (ca_case / "GEN_2.out").read_text().rstrip().endswith(
-        "Divergent for contingency GEN_2")
+    assert (ca_case / "LINE_1_2.out").read_text().rstrip().endswith(
+        "Divergent for contingency LINE_1_2")
 
 
 @pytest.mark.integration
@@ -507,6 +507,6 @@ def test_auto_n1_skips_listed_duplicates(ca_auto_case):
     assert r.returncode == 0, r.stderr[-2000:]
     assert "SOLVED_FIRST True" in r.stdout
     names = [l[5:] for l in r.stdout.splitlines() if l.startswith("NAME\t")]
-    # LINE_2_3, LINE_6_13, GEN_2 duplicate auto cases; LINE_13_14 ("BL")
+    # LINE_2_3, LINE_6_13, GEN_2, LINE_1_2 duplicate auto cases; LINE_13_14 ("BL")
     # matches no circuit, so it is new.  ca.x makes the same cut.
     assert sorted(names) == sorted([*CA_AUTO_N1_STATUS, "LINE_13_14"])
