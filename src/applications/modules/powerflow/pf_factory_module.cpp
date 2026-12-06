@@ -1716,7 +1716,7 @@ bool PFFactoryModule::checkLTCViolations()
   int numBranch = p_network->numBranches();
   bool branch_ok = true;
   for (int i = 0; i < numBranch; i++) {
-    if (!p_network->getActiveBranch(i)) continue;
+    // ghost copies move too, their bus on another process uses the tap
     gridpack::powerflow::PFBranch *branch =
       dynamic_cast<gridpack::powerflow::PFBranch*>(p_network->getBranch(i).get());
     if (!branch->hasLTC()) continue;
@@ -1746,7 +1746,6 @@ void PFFactoryModule::clearLTCControls()
 {
   int numBranch = p_network->numBranches();
   for (int i = 0; i < numBranch; i++) {
-    if (!p_network->getActiveBranch(i)) continue;
     gridpack::powerflow::PFBranch *branch =
       dynamic_cast<gridpack::powerflow::PFBranch*>(p_network->getBranch(i).get());
     branch->resetLTC();

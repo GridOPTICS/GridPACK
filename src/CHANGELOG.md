@@ -24,6 +24,10 @@ functionality appears in the develop branch.
       not supported
     - The linear solver tolerance defaults to 1.0e-12, so the solution no
       longer stalls just above the power flow tolerance
+    - Transformer tap adjustment gives the same result on any number of
+      processes
+    - A switched shunt that stops on a detected cycle keeps its step count
+      consistent with its susceptance
 
 ## [3.7.0]
 - Added

@@ -702,6 +702,7 @@ bool gridpack::powerflow::PFBus::adjustSwitchedShunt(double v_controlled)
   }
 
   double delta_b = 0.0;
+  std::vector<int> stepsBefore = p_swshunt_steps_on;
 
   if (p_swshunt_modsw == 1) {
     // MODSW=1: Discrete adjustment - one step per controller iteration
@@ -788,6 +789,7 @@ bool gridpack::powerflow::PFBus::adjustSwitchedShunt(double v_controlled)
       return true;
     }
     p_swshunt_locked = true;
+    p_swshunt_steps_on = stepsBefore;  // step not applied
     return false;
   }
 
