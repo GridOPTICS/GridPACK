@@ -485,6 +485,7 @@ bool gridpack::powerflow::PFAppModule::solve()
   // =========================================================================
   int ctrl_iter = 0;
   bool ctrl_repeat = true;
+  bool ireg_failed = false;
 
   while (ctrl_repeat) {
     ret = true;  // Reset ret - if this iteration converges, we should return true
@@ -816,6 +817,19 @@ bool gridpack::powerflow::PFAppModule::solve()
       ctrl_repeat = true;
     }
 
+    // 1b. Reactive limits of generators that regulate a remote bus
+    if (p_qlim && !p_factory->adjustRemoteRegQ(p_qlim_deadband)) {
+      if (p_factory->remoteRegFailed()) ireg_failed = true;
+      if (!p_no_print) {
+        sprintf(ioBuf, "Remote regulation reactive power moved to generators"
+            " (ctrl iter %d)\n", ctrl_iter);
+        p_busIO->header(ioBuf);
+      }
+      if (ctrl_iter < max_ctrl_iter) {
+        ctrl_repeat = true;
+      }
+    }
+
     // 2. Q-limit check (existing PV->PQ conversion)
     if (p_qlim && !qlim_handled_early) {
       p_factory->setQlimDeadband(p_qlim_deadband);
@@ -863,6 +877,12 @@ bool gridpack::powerflow::PFAppModule::solve()
     }
 
     } // end if (ret) — controller checks only run when NR converged
+
+    // Remote regulation and generator reactive limits cannot both hold
+    if (ireg_failed) {
+      ret = false;
+      ctrl_repeat = false;
+    }
 
     // Check if max controller iterations reached
     if (ctrl_repeat && ctrl_iter >= max_ctrl_iter) {

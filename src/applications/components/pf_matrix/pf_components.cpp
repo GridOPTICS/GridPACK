@@ -140,6 +140,11 @@ gridpack::powerflow::PFBus::PFBus(void)
   p_ireg_vs = 0.0;
   p_ireg_remote_bus = 0;
   p_ireg_remote_v_ptr = NULL;
+  p_ireg_target = false;
+  p_ireg_released = false;
+  p_ireg_target_vs = 0.0;
+  p_ireg_release_dir = 0;
+  p_ireg_reholds = 0;
   p_vMag_ptr = NULL;
   p_vAng_ptr = NULL;
   p_PV_ptr = NULL;
@@ -562,7 +567,111 @@ void gridpack::powerflow::PFBus::clearQlim()
     p_qg[i] = p_saveQg[i];
   }
 
+  // a remotely regulated bus holds voltage again
+  if (p_ireg_released) {
+    p_ireg_released = false;
+    p_isPV = true;
+    p_type = 2;
+  }
+  p_ireg_reholds = 0;
+
   if (p_PV_ptr) *p_PV_ptr = p_isPV;
+}
+
+/**
+ * Reactive power a remotely regulated bus needs to hold its voltage
+ * @return reactive power in Mvar beyond generation at this bus
+ */
+double gridpack::powerflow::PFBus::getRemoteRegExtraQ()
+{
+  double ql = 0.0;
+  for (size_t i = 0; i < p_lstatus.size(); i++) {
+    if (p_lstatus[i] == 1) ql += p_ql[i];
+  }
+  double pzip, qzip;
+  getZIPLoadPower(p_v, pzip, qzip);
+  ql += qzip;
+  double q = p_Qinj*p_sbase + ql;
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    if (p_gstatus[i] == 1) q -= p_qg[i];
+  }
+  return q;
+}
+
+/**
+ * Reactive headroom of online generators that regulate a remote bus
+ * @param up room to QMAX in Mvar
+ * @param down room to QMIN in Mvar
+ */
+void gridpack::powerflow::PFBus::getRemoteRegHeadroom(double &up, double &down)
+{
+  up = 0.0;
+  down = 0.0;
+  int orig = getOriginalIndex();
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
+    up += std::max(p_qmax[i]-p_qg[i], 0.0);
+    down += std::max(p_qg[i]-p_qmin[i], 0.0);
+  }
+}
+
+/**
+ * Change the output of generators that regulate a remote bus
+ * @param dq change in Mvar, shared by headroom and held within limits
+ */
+void gridpack::powerflow::PFBus::addRemoteRegQ(double dq)
+{
+  double up, down;
+  getRemoteRegHeadroom(up, down);
+  double room = dq > 0.0 ? up : down;
+  if (room <= 0.0) return;
+  double frac = std::min(fabs(dq)/room, 1.0);
+  int orig = getOriginalIndex();
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
+    if (dq > 0.0) {
+      p_qg[i] += frac*std::max(p_qmax[i]-p_qg[i], 0.0);
+    } else {
+      p_qg[i] -= frac*std::max(p_qg[i]-p_qmin[i], 0.0);
+    }
+  }
+}
+
+/**
+ * Stop holding voltage at a remotely regulated bus
+ */
+void gridpack::powerflow::PFBus::releaseRemoteReg(int dir)
+{
+  p_ireg_released = true;
+  p_ireg_release_dir = dir;
+  p_isPV = false;
+  p_type = 1;
+  if (p_PV_ptr) *p_PV_ptr = false;
+}
+
+/**
+ * Check a released bus against its setpoint
+ * @return true if generators at a limit would move the voltage back
+ */
+bool gridpack::powerflow::PFBus::remoteRegWrongSide(double tol)
+{
+  if (!p_ireg_released) return false;
+  if (p_ireg_release_dir > 0) return p_v > p_ireg_target_vs + tol;
+  return p_v < p_ireg_target_vs - tol;
+}
+
+/**
+ * Hold voltage again at a released bus
+ */
+void gridpack::powerflow::PFBus::reholdRemoteReg()
+{
+  p_ireg_released = false;
+  p_ireg_reholds++;
+  p_isPV = true;
+  p_type = 2;
+  p_v = p_ireg_target_vs;
+  if (p_vMag_ptr) *p_vMag_ptr = p_v;
+  if (p_PV_ptr) *p_PV_ptr = true;
 }
 
 /**

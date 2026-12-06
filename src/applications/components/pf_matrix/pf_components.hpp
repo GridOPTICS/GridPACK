@@ -339,6 +339,51 @@ class PFBus
       if (p_vMag_ptr) *p_vMag_ptr = v;
     }
     void saveIsPVState() { p_saveisPV = p_isPV; p_save2isPV = p_isPV; }
+    void setRemoteRegTarget(bool flag, double vs) {
+      p_ireg_target = flag; p_ireg_target_vs = vs;
+    }
+    bool isRemoteRegTarget() const { return p_ireg_target; }
+
+    /**
+     * Reactive power a remotely regulated bus needs to hold its voltage
+     * @return reactive power in Mvar beyond generation at this bus
+     */
+    double getRemoteRegExtraQ();
+
+    /**
+     * Reactive headroom of online generators that regulate a remote bus
+     * @param up room to QMAX in Mvar
+     * @param down room to QMIN in Mvar
+     */
+    void getRemoteRegHeadroom(double &up, double &down);
+
+    /**
+     * Change the output of generators that regulate a remote bus
+     * @param dq change in Mvar, shared by headroom and held within limits
+     */
+    void addRemoteRegQ(double dq);
+
+    /**
+     * Stop holding voltage at a remotely regulated bus
+     * @param dir +1 if generators are at QMAX, -1 if at QMIN
+     */
+    void releaseRemoteReg(int dir);
+
+    /**
+     * Check a released bus against its setpoint
+     * @return true if generators at a limit would move the voltage back
+     */
+    bool remoteRegWrongSide(double tol);
+
+    /**
+     * Hold voltage again at a released bus
+     */
+    void reholdRemoteReg();
+
+    /**
+     * Number of times this bus took voltage control back
+     */
+    int getRemoteRegReholds() const { return p_ireg_reholds; }
     void setVoltageForIREG(double v) {
       p_v = v; p_voltage = v;
       p_type = 2; p_save_type = 2;  // Mark as PV bus
@@ -774,6 +819,11 @@ class PFBus
     int p_ireg_remote_bus;       // remote bus number (for factory to set up pointer)
     std::string p_load_warning;  // model inconsistency found in load()
     double *p_ireg_remote_v_ptr; // pointer to remote bus voltage magnitude
+    bool p_ireg_target;          // voltage held here by remote generators
+    bool p_ireg_released;        // held voltage given up at reactive limits
+    double p_ireg_target_vs;     // voltage held here
+    int p_ireg_release_dir;      // +1 released at QMAX, -1 at QMIN
+    int p_ireg_reholds;          // times voltage control was taken back
 
     // Switched shunt control variables
     bool p_hasSwitchedShunt;      // true if this bus has an active switched shunt

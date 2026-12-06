@@ -215,6 +215,20 @@ class PFFactoryModule
     void setupIREGPointers();
 
     /**
+     * Move reactive power from remotely regulated buses to the generators
+     * that regulate them, and release a bus when they reach their limits
+     * @param deadband reactive power tolerance in Mvar
+     * @return true if nothing was changed
+     */
+    bool adjustRemoteRegQ(double deadband);
+
+    /**
+     * True if the last adjustment found no state that respects both the
+     * regulated voltages and the generator reactive limits
+     */
+    bool remoteRegFailed() const { return p_iregFailed; }
+
+    /**
      * Print model inconsistencies found while loading, once per bus, and
      * add them to the Q limit warnings.
      */
@@ -410,6 +424,9 @@ class PFFactoryModule
     bool p_rateB;
     std::string p_contingencyRating;  // "A" | "B" | "C" (default "A")
     double p_qlim_deadband;  // Q deadband (Mvar) for PV->PQ switch
+    std::vector<int> p_iregGen;     // generator bus of each remote regulation
+    std::vector<int> p_iregRemote;  // bus it regulates
+    bool p_iregFailed;
 };
 
 } // powerflow
