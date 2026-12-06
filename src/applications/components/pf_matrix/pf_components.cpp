@@ -1118,7 +1118,10 @@ void gridpack::powerflow::PFBus::load(
           picked = qg_high ? 1 : -1;
         }
         for (i = 0; i < p_ngen; i++)
-          if (p_gstatus[i] == 1) p_qg[i] = picked > 0 ? p_qmax[i] : p_qmin[i];
+          if (p_gstatus[i] == 1) {
+            p_qg[i] = picked > 0 ? p_qmax[i] : p_qmin[i];
+            p_saveQg[i] = p_qg[i];  // a later clear keeps the limit
+          }
       }
       // Report inconsistent data: QG outside its limits, or V vs VS
       // moving QG to the other limit.
