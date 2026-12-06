@@ -28,6 +28,8 @@ functionality appears in the develop branch.
       processes
     - A switched shunt that stops on a detected cycle keeps its step count
       consistent with its susceptance
+    - Emergency bus voltage limits are read from RAW files and written
+      back on export
 
 ## [3.7.0]
 - Added
