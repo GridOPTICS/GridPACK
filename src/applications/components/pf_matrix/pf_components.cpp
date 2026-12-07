@@ -607,6 +607,8 @@ void gridpack::powerflow::PFBus::getRemoteRegHeadroom(double &up, double &down)
 {
   up = 0.0;
   down = 0.0;
+  // disconnected generators cannot support the regulated bus
+  if (isIsolated()) return;
   int orig = getOriginalIndex();
   for (size_t i = 0; i < p_gstatus.size(); i++) {
     if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
