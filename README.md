@@ -24,7 +24,7 @@ See the [instructions](docs/markdown/BASIC_INSTALL.md) for installing GridPACK, 
 
 ### Using Docker (Recommended)
 
-GridPACK is available as a multi-architecture Docker image with all dependencies pre-installed:
+GridPACK is available as a multi-architecture Docker image with GridPACK and its dependencies pre-installed, hosted on [Docker Hub](https://hub.docker.com/r/pnnl/gridpack):
 
 ```bash
 # Pull the image
