@@ -158,3 +158,11 @@ install(TARGETS pf.x DESTINATION bin)
 gridpack_add_run_test("powerflow" pf.x "input_14.xml")
 gridpack_add_run_test("powerflow_qlim" pf.x "input_14_qlim.xml")
 gridpack_add_run_test("powerflow_remote_reg" pf.x "input_14_remote_reg.xml")
+
+# A converged inner Newton solve can still fail the remote Q-limit check.
+add_test(NAME powerflow_remote_reg_cycle
+  COMMAND ${CMAKE_COMMAND}
+    "-DPF=$<TARGET_FILE:pf.x>"
+    "-DDATA=${GRIDPACK_DATA_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/remote_reg_cycle.cmake")
+set_tests_properties(powerflow_remote_reg_cycle PROPERTIES TIMEOUT 120)

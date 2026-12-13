@@ -1028,3 +1028,28 @@ def test_slack_output_is_the_solved_one_on_two_ranks(tests_data_dir,
                    mpi_np=2, timeout=180)
     assert r.returncode == 0, r.stderr[-2000:]
     _assert_slack_is_solved(_slack_values(r.stdout))
+
+
+@pytest.mark.integration
+def test_remote_regulation_cycle(tmp_path):
+    """The last Newton iteration succeeds but remote Q control fails."""
+    from .conftest import _data_sets, _stage
+
+    data = _data_sets()
+    _stage(tmp_path, data / "input/powerflow/input_remote_reg_cycle.xml",
+           data / "raw/remote_reg_cycle.raw")
+    r = run_inline(
+        """
+        from gridpack import Session, PowerFlow
+        with Session() as session:
+            pf = PowerFlow(session, "input_remote_reg_cycle.xml")
+            result = pf.solve(strict=False)
+            assert result.convergence.finalTolerance <= 1e-6
+            assert result._solver_converged is False
+            assert result.convergence.converged is False
+            assert result.converged is False
+        """,
+        cwd=tmp_path,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "remote regulation: no state within" in r.stdout

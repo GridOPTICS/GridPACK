@@ -779,8 +779,7 @@ bool gridpack::powerflow::PFAppModule::solve()
 
     if (iter >= p_max_iteration) ret = false;
 
-    // Record convergence summary
-    p_convergence.converged = ret;
+    // Record the Newton iteration diagnostics before checking controls.
     p_convergence.iterations = iter;
     p_convergence.finalTolerance = real(tol);
     if (!p_convergence.perIteration.empty()) {
@@ -971,6 +970,8 @@ bool gridpack::powerflow::PFAppModule::solve()
   }
 
   }  // end area interchange loop
+  // Remote regulation can fail after the last Newton solve converges.
+  p_convergence.converged = ret;
   timer->stop(t_total);
   return ret;
 }
