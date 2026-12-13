@@ -1053,3 +1053,30 @@ def test_remote_regulation_cycle(tmp_path):
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert "remote regulation: no state within" in r.stdout
+
+
+@pytest.mark.integration
+def test_remote_regulation_iteration_limit(tmp_path):
+    """A pending Q adjustment needs another solve."""
+    import xml.etree.ElementTree as ET
+    from .conftest import _data_sets, _stage
+
+    data = _data_sets()
+    _stage(tmp_path, data / "raw/IEEE14_remote_reg.raw")
+    config = ET.parse(data / "input/powerflow/input_14_remote_reg.xml")
+    section = config.find("Powerflow")
+    ET.SubElement(section, "qlimDeadband").text = "1e-6"
+    config.write(tmp_path / "input.xml")
+    r = run_inline(
+        """
+        from gridpack import Session, PowerFlow
+        with Session() as session:
+            result = PowerFlow(session, "input.xml").solve(strict=False)
+            assert result.convergence.finalTolerance <= 1e-6
+            assert not result.convergence.converged
+            assert not result.converged
+        """,
+        cwd=tmp_path,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "Controller iteration limit" in r.stdout

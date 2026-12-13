@@ -486,7 +486,6 @@ bool gridpack::powerflow::PFAppModule::solve()
   // =========================================================================
   int ctrl_iter = 0;
   bool ctrl_repeat = true;
-  bool ireg_failed = false;
 
   while (ctrl_repeat) {
     ret = true;  // Reset ret - if this iteration converges, we should return true
@@ -822,21 +821,20 @@ bool gridpack::powerflow::PFAppModule::solve()
               ctrl_iter);
       p_busIO->header(ioBuf);
     }
-    if (!ireg_ok && ctrl_iter < max_ctrl_iter) {
-      ctrl_repeat = true;
-    }
+    ctrl_repeat = !ireg_ok;
 
     // 1b. Reactive limits of generators that regulate a remote bus
     if (p_qlim && !p_factory->adjustRemoteRegQ(p_qlim_deadband)) {
-      if (p_factory->remoteRegFailed()) ireg_failed = true;
+      if (p_factory->remoteRegFailed()) {
+        ret = false;
+        break;
+      }
       if (!p_no_print) {
         sprintf(ioBuf, "Remote regulation reactive power moved to generators"
             " (ctrl iter %d)\n", ctrl_iter);
         p_busIO->header(ioBuf);
       }
-      if (ctrl_iter < max_ctrl_iter) {
-        ctrl_repeat = true;
-      }
+      ctrl_repeat = true;
     }
 
     // 2. Q-limit check (existing PV->PQ conversion)
@@ -848,15 +846,11 @@ bool gridpack::powerflow::PFAppModule::solve()
           sprintf(ioBuf,"Qlim violations found at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     } else if (qlim_handled_early) {
       // Q limits were already handled during stagnation detection
-      if (ctrl_iter < max_ctrl_iter) {
-        ctrl_repeat = true;
-      }
+      ctrl_repeat = true;
     }
 
     // 3. Switched shunt check (NEW)
@@ -866,9 +860,7 @@ bool gridpack::powerflow::PFAppModule::solve()
           sprintf(ioBuf,"Switched shunt adjustments made at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     }
 
@@ -879,27 +871,20 @@ bool gridpack::powerflow::PFAppModule::solve()
           sprintf(ioBuf,"LTC tap adjustments made at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     }
 
     } // end if (ret) — controller checks only run when NR converged
 
-    // Remote regulation and generator reactive limits cannot both hold
-    if (ireg_failed) {
-      ret = false;
-      ctrl_repeat = false;
-    }
-
-    // Check if max controller iterations reached
+    // Controller changes require another Newton solve.
     if (ctrl_repeat && ctrl_iter >= max_ctrl_iter) {
       if (!p_no_print) {
-        sprintf(ioBuf,"Max controller iterations (%d) reached, accepting current solution\n", max_ctrl_iter);
+        sprintf(ioBuf, "Controller iteration limit (%d) reached before convergence\n", max_ctrl_iter);
         p_busIO->header(ioBuf);
       }
-      ctrl_repeat = false;
+      ret = false;
+      break;
     }
 
     // Push final result back onto buses, but ONLY if no controller changes.
@@ -970,7 +955,7 @@ bool gridpack::powerflow::PFAppModule::solve()
   }
 
   }  // end area interchange loop
-  // Remote regulation can fail after the last Newton solve converges.
+  // Controller checks can fail after Newton convergence.
   p_convergence.converged = ret;
   timer->stop(t_total);
   return ret;
