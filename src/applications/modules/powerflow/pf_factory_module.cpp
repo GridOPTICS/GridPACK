@@ -1320,6 +1320,38 @@ void gridpack::powerflow::PFFactoryModule::reportLoadWarnings()
 }
 
 /**
+ * Return buses at a reactive limit to voltage control
+ */
+int gridpack::powerflow::PFFactoryModule::reholdQlimBuses(double tol,
+    bool &failed)
+{
+  int nbus = p_network->numBuses();
+  int count = 0;
+  int fail = 0;
+  for (int i=0; i<nbus; i++) {
+    if (!p_network->getActiveBus(i)) continue;
+    gridpack::powerflow::PFBus *bus = p_network->getBus(i).get();
+    if (!bus->canLeaveQlim(tol)) continue;
+    if (bus->getQlimReholds() >= 2) {
+      fail = 1;
+      continue;
+    }
+    bus->reholdQlim();
+    count++;
+  }
+  p_network->communicator().sum(&count, 1);
+  p_network->communicator().max(&fail, 1);
+  failed = (fail != 0);
+  if (count > 0) {
+    p_network->updateBuses();
+    for (int i=0; i<nbus; i++) {
+      if (!p_network->getActiveBus(i)) p_network->getBus(i)->pushIsPV();
+    }
+  }
+  return count;
+}
+
+/**
  * Clear changes that were made for Q limit violations and reset
  * system to its original state
  */

@@ -853,6 +853,28 @@ bool gridpack::powerflow::PFAppModule::solve()
       ctrl_repeat = true;
     }
 
+    // 2b. Return buses from a reactive limit to voltage control
+    if (p_qlim) {
+      bool cycling = false;
+      int nback = p_factory->reholdQlimBuses(1.0e-4, cycling);
+      if (nback > 0) {
+        if (!p_no_print) {
+          sprintf(ioBuf, "%d bus(es) at a reactive limit returned to voltage"
+              " control (ctrl iter %d)\n", nback, ctrl_iter);
+          p_busIO->header(ioBuf);
+        }
+        ctrl_repeat = true;
+      }
+      // repeated switching fails the solve
+      if (cycling) {
+        if (!p_no_print) {
+          p_busIO->header("Reactive limit switching repeats; not converged\n");
+        }
+        ret = false;
+        break;
+      }
+    }
+
     // 3. Switched shunt check (NEW)
     if (p_switchedShunt) {
       if (!p_factory->checkSwitchedShuntViolations()) {

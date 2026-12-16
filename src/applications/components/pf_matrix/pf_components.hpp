@@ -456,6 +456,21 @@ class PFBus
     void clearQlim();
 
     /**
+     * True if the bus can hold its setpoint without the limit
+     */
+    bool canLeaveQlim(double tol);
+
+    /**
+     * Return a bus held at a reactive limit to voltage control
+     */
+    void reholdQlim();
+
+    /**
+     * Number of returns to voltage control
+     */
+    int getQlimReholds() const { return p_qlim_reholds; }
+
+    /**
      * Save state variables inside the component to a DataCollection object.
      * This can be used as a way of moving data in a way that is useful for
      * creating output or for copying state data from one network to another.
@@ -824,6 +839,11 @@ class PFBus
     double p_ireg_target_vs;     // voltage held here
     int p_ireg_release_dir;      // +1 released at QMAX, -1 at QMIN
     int p_ireg_reholds;          // times voltage control was taken back
+    int p_qlim_dir;       // +1 held at upper limit, -1 at lower, 0 none
+    double p_qlim_vset;   // voltage setpoint held before the limit
+    int p_qlim_reholds;   // returns to voltage control
+    int p_loadQlimDir;    // limit applied at load
+    double p_loadQlimVset;
 
     // Switched shunt control variables
     bool p_hasSwitchedShunt;      // true if this bus has an active switched shunt

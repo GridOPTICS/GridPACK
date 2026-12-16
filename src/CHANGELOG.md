@@ -18,6 +18,7 @@ functionality appears in the develop branch.
   - Power Flow
     - Remote voltage regulation respects the reactive limits of the
       regulating generators; the regulated bus is released at the limits
+    - Generators resume voltage control when reactive limits no longer bind
     - A generator held at a reactive limit when the case is loaded keeps
       that limit in later solves
     - Power flow stops with a message for RAW versions 30 to 32, which are

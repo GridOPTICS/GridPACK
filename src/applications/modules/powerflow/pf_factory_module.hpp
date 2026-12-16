@@ -229,6 +229,14 @@ class PFFactoryModule
     bool remoteRegFailed() const { return p_iregFailed; }
 
     /**
+     * Return buses at a reactive limit to voltage control
+     * @param tol voltage tolerance (pu)
+     * @param failed true if a bus keeps switching
+     * @return number of buses returned to voltage control
+     */
+    int reholdQlimBuses(double tol, bool &failed);
+
+    /**
      * Print model inconsistencies found while loading, once per bus, and
      * add them to the Q limit warnings.
      */

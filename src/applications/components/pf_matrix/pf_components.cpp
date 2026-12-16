@@ -141,6 +141,11 @@ gridpack::powerflow::PFBus::PFBus(void)
   p_ireg_remote_bus = 0;
   p_ireg_remote_v_ptr = NULL;
   p_ireg_target = false;
+  p_qlim_dir = 0;
+  p_qlim_vset = 0.0;
+  p_qlim_reholds = 0;
+  p_loadQlimDir = 0;
+  p_loadQlimVset = 0.0;
   p_ireg_released = false;
   p_ireg_target_vs = 0.0;
   p_ireg_release_dir = 0;
@@ -475,6 +480,7 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
     printf("%s", warnBuf);  // Keep screen output
     p_qlimWarnings.push_back(std::string(warnBuf));  // Store for file output
     need_pv_to_pq = true;
+    p_qlim_dir = 1;
     // Clamp all generators to Qmax
     for (int i = 0; i < ngen; i++) {
       if (p_gstatus[i] == 1) {
@@ -489,6 +495,7 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
     printf("%s", warnBuf);  // Keep screen output
     p_qlimWarnings.push_back(std::string(warnBuf));  // Store for file output
     need_pv_to_pq = true;
+    p_qlim_dir = -1;
     // Clamp all generators to Qmin
     for (int i = 0; i < ngen; i++) {
       if (p_gstatus[i] == 1) {
@@ -507,6 +514,7 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
 
   // Convert PV to PQ if needed
   if (need_pv_to_pq) {
+    p_qlim_vset = p_v;
     p_isPV = false;
     p_type = 1;  // Change bus type from PV(2) to PQ(1)
     if (p_PV_ptr) *p_PV_ptr = false;
@@ -516,6 +524,36 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
   // Bus stays PV - Q was successfully distributed within limits
   if (p_PV_ptr) *p_PV_ptr = p_isPV;
   return false;  // No violation
+}
+
+/**
+ * True if the bus can hold its setpoint without the limit
+ */
+bool gridpack::powerflow::PFBus::canLeaveQlim(double tol)
+{
+  if (p_qlim_dir == 0 || p_isPV || isIsolated()) return false;
+  // no voltage control without an online generator
+  bool online = false;
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    if (p_gstatus[i] == 1) online = true;
+  }
+  if (!online) return false;
+  if (p_qlim_dir > 0) return p_v > p_qlim_vset + tol;
+  return p_v < p_qlim_vset - tol;
+}
+
+/**
+ * Return a bus held at a reactive limit to voltage control
+ */
+void gridpack::powerflow::PFBus::reholdQlim()
+{
+  p_qlim_dir = 0;
+  p_qlim_reholds++;
+  p_isPV = true;
+  p_type = 2;
+  p_v = p_qlim_vset;
+  if (p_vMag_ptr) *p_vMag_ptr = p_v;
+  if (p_PV_ptr) *p_PV_ptr = true;
 }
 
 /**
@@ -566,6 +604,12 @@ void gridpack::powerflow::PFBus::clearQlim()
   for (int i = 0; i < ngen; i++) {
     p_qg[i] = p_saveQg[i];
   }
+
+  // back to the limit applied at load, if any
+  p_qlim_dir = p_loadQlimDir;
+  p_qlim_vset = p_loadQlimVset;
+  p_qlim_reholds = 0;
+  if (p_loadQlimDir != 0 && hasOnlineGen) p_isPV = false;
 
   // a remotely regulated bus holds voltage again
   if (p_ireg_released) {
@@ -1211,8 +1255,10 @@ void gridpack::powerflow::PFBus::load(
     }
     if (total_qg >= total_qmax - p_qlim_deadband
         || total_qg <= total_qmin + p_qlim_deadband) {
-      p_isPV = false;
       const bool qg_high = total_qg >= total_qmax - p_qlim_deadband;
+      // remote units keep regulating
+      const bool remote = p_ireg_remote_bus != 0;
+      if (!remote) p_isPV = false;
       double vset = 0.0; int nv = 0;
       for (i = 0; i < p_ngen; i++)
         if (p_gstatus[i] == 1) { vset += p_vs[i]; nv++; }
@@ -1235,6 +1281,15 @@ void gridpack::powerflow::PFBus::load(
             p_qg[i] = picked > 0 ? p_qmax[i] : p_qmin[i];
             p_saveQg[i] = p_qg[i];  // a later clear keeps the limit
           }
+        p_qlim_dir = p_loadQlimDir = picked;
+        p_qlim_vset = p_loadQlimVset = vset;
+      } else {
+        // start inside the limits
+        for (i = 0; i < p_ngen; i++)
+          if (p_gstatus[i] == 1) {
+            p_qg[i] = std::min(p_qmax[i], std::max(p_qmin[i], p_qg[i]));
+            p_saveQg[i] = p_qg[i];
+          }
       }
       // Report inconsistent data: QG outside its limits, or V vs VS
       // moving QG to the other limit.
@@ -1248,9 +1303,11 @@ void gridpack::powerflow::PFBus::load(
         char buf[256];
         snprintf(buf, sizeof(buf),
                  "Warning: Bus %d model inconsistency: scheduled QG %.3f Mvar,"
-                 " limits [%.3f, %.3f], VM %.5f, VS %.5f; starts as PQ at %s\n",
+                 " limits [%.3f, %.3f], VM %.5f, VS %.5f; starts %s%s\n",
                  bus, total_qg, total_qmin, total_qmax, p_voltage, vset,
-                 picked > 0 ? "QMAX" : picked < 0 ? "QMIN" : "scheduled QG");
+                 remote ? "at " : "as PQ at ",
+                 picked > 0 ? "QMAX" : picked < 0 ? "QMIN"
+                 : "the limit, regulating its remote bus");
         p_load_warning = buf;
       }
     }
