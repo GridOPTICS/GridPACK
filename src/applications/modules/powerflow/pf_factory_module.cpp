@@ -1201,7 +1201,7 @@ bool gridpack::powerflow::PFFactoryModule::adjustRemoteRegQ(double deadband)
   int ns = static_cast<int>(p_iregGen.size());
   if (ns == 0) return true;
   std::vector<double> up(ns, 0.0), down(ns, 0.0), extra(ns, 0.0);
-  std::vector<int> held(ns, 0), back(ns, 0), nback(ns, 0);
+  std::vector<int> held(ns, 0), back(ns, 0), nback(ns, 0), outside(ns, 0);
   int s, k;
   bool ok = true;
   // a released bus on the wrong side of its setpoint holds voltage again
@@ -1231,6 +1231,7 @@ bool gridpack::powerflow::PFFactoryModule::adjustRemoteRegQ(double deadband)
     for (k = 0; k < static_cast<int>(idx.size()); k++) {
       if (!p_network->getActiveBus(idx[k])) continue;
       p_network->getBus(idx[k])->getRemoteRegHeadroom(up[s], down[s]);
+      if (p_network->getBus(idx[k])->remoteRegOutside()) outside[s] = 1;
     }
     idx = p_network->getLocalBusIndices(p_iregRemote[s]);
     for (k = 0; k < static_cast<int>(idx.size()); k++) {
@@ -1246,6 +1247,7 @@ bool gridpack::powerflow::PFFactoryModule::adjustRemoteRegQ(double deadband)
   p_network->communicator().sum(&down[0], ns);
   p_network->communicator().sum(&extra[0], ns);
   p_network->communicator().sum(&held[0], ns);
+  p_network->communicator().sum(&outside[0], ns);
 
   std::vector<int> done(ns, 0);
   for (s = 0; s < ns; s++) {
@@ -1258,7 +1260,18 @@ bool gridpack::powerflow::PFFactoryModule::adjustRemoteRegQ(double deadband)
         done[k] = 1;
       }
     }
-    if (!held[s] || fabs(extra[s]) <= deadband) continue;
+    if (!held[s] || fabs(extra[s]) <= deadband) {
+      // no correction: units still share by the common rule
+      for (k = 0; k < static_cast<int>(group.size()); k++) {
+        // a total brought back inside the limits needs another solve
+        if (outside[group[k]]) ok = false;
+        std::vector<int> idx = p_network->getLocalBusIndices(p_iregGen[group[k]]);
+        for (size_t j = 0; j < idx.size(); j++) {
+          p_network->getBus(idx[j])->addRemoteRegQ(0.0);
+        }
+      }
+      continue;
+    }
     ok = false;
     double q = extra[s];
     double room = 0.0;

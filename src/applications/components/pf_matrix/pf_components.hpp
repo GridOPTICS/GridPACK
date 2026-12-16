@@ -364,6 +364,11 @@ class PFBus
     void addRemoteRegQ(double dq);
 
     /**
+     * True if generators that regulate a remote bus are beyond their limits
+     */
+    bool remoteRegOutside();
+
+    /**
      * Stop holding voltage at a remotely regulated bus
      * @param dir +1 if generators are at QMAX, -1 if at QMIN
      */
@@ -473,6 +478,26 @@ class PFBus
      * @return false if no unit gives a setpoint
      */
     bool localSetpoint(int busNumber, double &vset, int &nbad) const;
+
+    /**
+     * Share reactive power among generators at this bus
+     * @param q total in Mvar
+     * @param units indices of the units that share it
+     * @param qg unit values, set within each unit's limits
+     */
+    void shareGenQ(double q, const std::vector<int> &units,
+        std::vector<double> &qg) const;
+
+    /**
+     * Fill units in proportion to their weights, each within its limits
+     * @param q total in Mvar
+     * @param units indices of the units
+     * @param w weight of each unit, all positive
+     * @param qg unit values
+     * @return part of q that the units cannot take
+     */
+    double fillGenQ(double q, const std::vector<int> &units,
+        const std::vector<double> &w, std::vector<double> &qg) const;
 
     /**
      * Number of returns to voltage control
@@ -809,6 +834,7 @@ class PFBus
     std::vector<double> p_qmax,p_qmin;
     std::vector<double> p_qmax_orig, p_qmin_orig, p_pFac_orig, p_qFac_orig;
     std::vector<double> p_rmpct;  // RMPCT: reactive power participation factor (PSS/E)
+    std::vector<double> p_mbase;  // unit MVA base
     std::vector<double> p_vs;
     std::vector<int> p_ireg;          // IREG: remote regulated bus number per generator
     std::vector<std::string> p_gid;
@@ -904,7 +930,7 @@ private:
       & p_P0 & p_Q0
       & p_angle & p_voltage
       & p_pg & p_qg & p_pFac & p_qmin & p_qmax
-      & p_qmin_orig & p_qmax_orig & p_pFac_orig & p_rmpct
+      & p_qmin_orig & p_qmax_orig & p_pFac_orig & p_rmpct & p_mbase
       & p_saveQg
       & p_gstatus
       & p_vs & p_ireg & p_gid

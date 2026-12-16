@@ -333,14 +333,10 @@ bool gridpack::powerflow::PFBus::vectorValues(RealType *values)
 }
 
 /**
- * Check QLIM with RMPCT-based iterative Q distribution 
+ * Check generator reactive limits at a PV bus
  *
- * Algorithm:
- * 1. Calculate required Q for the bus
- * 2. Distribute Q among generators using RMPCT ratios
- * 3. Check each generator against its limits
- * 4. If any generator exceeds limits, clamp it and redistribute to others
- * 5. Only convert PV->PQ if all generators are at limits and Q_req still not met
+ * The required Q is shared among the online units (shareGenQ); the bus
+ * becomes PQ only if the total is beyond the limits of all units together.
  *
  * @return false: violations exist (Q limits hit, bus converted to PQ)
  * @return true:  no violations (all generators within limits)
@@ -373,95 +369,22 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
   // Required Q from generators = Q_injection + Q_load
   double Q_required = p_Qinj * p_sbase + ql;
 
-  // Track which generators are still active (not at limits)
-  std::vector<bool> at_limit(ngen, false);
-  std::vector<double> q_assigned(ngen, 0.0);
-
   // Save original state for restoration
   p_save2isPV = p_isPV;
 
-  // Iterative distribution loop
-  const int MAX_ITER = 20;  // Prevent infinite loops
-  bool converged = false;
-
-  for (int iter = 0; iter < MAX_ITER && !converged; iter++) {
-    // Calculate total RMPCT and Qmax for active (non-limited) generators
-    double total_rmpct = 0.0;
-    double total_qmax = 0.0;
-    int active_count = 0;
-
-    for (int i = 0; i < ngen; i++) {
-      if (p_gstatus[i] == 1 && !at_limit[i]) {
-        total_rmpct += p_rmpct[i];
-        total_qmax += p_qmax[i];
-        active_count++;
-      }
-    }
-
-    // If no active generators left, all are at limits
-    if (active_count == 0) {
-      break;
-    }
-
-    // Calculate remaining Q to distribute (subtract already-assigned Q from limited gens)
-    double Q_remaining = Q_required;
-    for (int i = 0; i < ngen; i++) {
-      if (p_gstatus[i] == 1 && at_limit[i]) {
-        Q_remaining -= q_assigned[i];
-      }
-    }
-
-    // Choose distribution basis:
-    // 1. RMPCT if available (total_rmpct > 0)
-    // 2. Otherwise, use relative reactive capability (Qmax)
-    bool use_rmpct = (total_rmpct > 0.0);
-    double total_basis;
-    if (use_rmpct) {
-      total_basis = total_rmpct;
-    } else {
-      total_basis = total_qmax;
-    }
-
-    if (total_basis <= 0.0) {
-      // No basis for distribution - all generators have zero capability
-      break;
-    }
-
-    // Distribute Q_remaining among active generators
-    converged = true;
-    for (int i = 0; i < ngen; i++) {
-      if (p_gstatus[i] != 1 || at_limit[i]) continue;
-
-      double basis;
-      if (use_rmpct) {
-        basis = p_rmpct[i];
-      } else {
-        basis = p_qmax[i];
-      }
-      double share = (basis / total_basis) * Q_remaining;
-
-      // Check against limits
-      if (share > p_qmax[i]) {
-        q_assigned[i] = p_qmax[i];
-        at_limit[i] = true;
-        converged = false;  // Need another iteration
-      } else if (share < p_qmin[i]) {
-        q_assigned[i] = p_qmin[i];
-        at_limit[i] = true;
-        converged = false;  // Need another iteration
-      } else {
-        q_assigned[i] = share;
-      }
-    }
+  // split the requirement among the online units
+  std::vector<int> units;
+  for (int i = 0; i < ngen; i++) {
+    if (p_gstatus[i] == 1) units.push_back(i);
   }
+  std::vector<double> q_assigned(p_qg);
+  shareGenQ(Q_required, units, q_assigned);
 
-  // Calculate total Q that can be supplied
-  double Q_supplied = 0.0;
+  // Total limits of the online units
   double Q_max_total = 0.0;
   double Q_min_total = 0.0;
   for (int i = 0; i < ngen; i++) {
     if (p_gstatus[i] == 1) {
-      Q_supplied += q_assigned[i];
       Q_max_total += p_qmax[i];
       Q_min_total += p_qmin[i];
     }
@@ -525,6 +448,118 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
   // Bus stays PV - Q was successfully distributed within limits
   if (p_PV_ptr) *p_PV_ptr = p_isPV;
   return false;  // No violation
+}
+
+/**
+ * Fill units in proportion to their weights, each within its limits
+ * @return part of q that the units cannot take
+ */
+double gridpack::powerflow::PFBus::fillGenQ(double q,
+    const std::vector<int> &units, const std::vector<double> &w,
+    std::vector<double> &qg) const
+{
+  int n = static_cast<int>(units.size());
+  if (n == 0) return q;
+  double lo = 0.0, hi = 0.0, llo = 0.0, lhi = 0.0;
+  int k;
+  for (k = 0; k < n; k++) {
+    int u = units[k];
+    lo += p_qmin[u];
+    hi += p_qmax[u];
+    if (k == 0 || p_qmin[u]/w[k] < llo) llo = p_qmin[u]/w[k];
+    if (k == 0 || p_qmax[u]/w[k] > lhi) lhi = p_qmax[u]/w[k];
+  }
+  if (q <= lo || q >= hi) {
+    for (k = 0; k < n; k++) qg[units[k]] = q <= lo ? p_qmin[units[k]] : p_qmax[units[k]];
+    return q - (q <= lo ? lo : hi);
+  }
+  // bisection on the common factor
+  double lam = 0.0;
+  for (int it = 0; it < 200; it++) {
+    lam = 0.5*(llo + lhi);
+    if (lam <= llo || lam >= lhi) break;
+    double sum = 0.0;
+    for (k = 0; k < n; k++) {
+      int u = units[k];
+      sum += std::min(p_qmax[u], std::max(p_qmin[u], lam*w[k]));
+    }
+    if (sum < q) llo = lam; else lhi = lam;
+  }
+  // exact factor for the units between their limits
+  double fixed = 0.0, wfree = 0.0;
+  for (k = 0; k < n; k++) {
+    int u = units[k];
+    if (lam*w[k] >= p_qmax[u]) fixed += p_qmax[u];
+    else if (lam*w[k] <= p_qmin[u]) fixed += p_qmin[u];
+    else wfree += w[k];
+  }
+  if (wfree > 0.0) lam = (q - fixed)/wfree;
+  double sum = 0.0;
+  for (k = 0; k < n; k++) {
+    int u = units[k];
+    qg[u] = std::min(p_qmax[u], std::max(p_qmin[u], lam*w[k]));
+    sum += qg[u];
+  }
+  return q - sum;
+}
+
+/**
+ * Share reactive power among generators at this bus
+ */
+void gridpack::powerflow::PFBus::shareGenQ(double q,
+    const std::vector<int> &units, std::vector<double> &qg) const
+{
+  // units without a reactive range keep their value
+  std::vector<int> reg;
+  size_t k;
+  for (k = 0; k < units.size(); k++) {
+    int u = units[k];
+    if (p_qmax[u] > p_qmin[u]) {
+      reg.push_back(u);
+    } else {
+      qg[u] = p_qmax[u];
+      q -= p_qmax[u];
+    }
+  }
+  if (reg.empty()) return;
+  // weights: unequal participation, else MW output
+  double rlo = p_rmpct[reg[0]], rhi = rlo;
+  bool mbase = true;
+  for (k = 0; k < reg.size(); k++) {
+    rlo = std::min(rlo, p_rmpct[reg[k]]);
+    rhi = std::max(rhi, p_rmpct[reg[k]]);
+    if (!(p_mbase[reg[k]] > 0.0)) mbase = false;
+  }
+  bool byPct = rhi - rlo > 1.0e-6;
+  double wmax = 0.0;
+  for (k = 0; k < reg.size(); k++) {
+    wmax = std::max(wmax, byPct ? p_rmpct[reg[k]] : fabs(p_pg[reg[k]]));
+  }
+  std::vector<int> a, b;
+  std::vector<double> wa, wb;
+  for (k = 0; k < reg.size(); k++) {
+    int u = reg[k];
+    double w = byPct ? p_rmpct[u] : fabs(p_pg[u]);
+    // a negligible weight counts as none
+    if (w <= 1.0e-9*wmax) w = 0.0;
+    // units without a weight share by MVA base, else by reactive range
+    double w0 = mbase ? p_mbase[u] : p_qmax[u] - p_qmin[u];
+    if (w > 0.0) {
+      a.push_back(u);
+      wa.push_back(w);
+    } else {
+      b.push_back(u);
+      wb.push_back(w0);
+    }
+  }
+  // unweighted units start nearest zero and take what the others cannot
+  double qb = 0.0;
+  for (k = 0; k < b.size(); k++) {
+    qg[b[k]] = std::min(p_qmax[b[k]], std::max(p_qmin[b[k]], 0.0));
+    qb += qg[b[k]];
+  }
+  double left = fillGenQ(q - qb, a, wa, qg);
+  if (!b.empty() && fabs(left) > 1.0e-12) fillGenQ(qb + left, b, wb, qg);
 }
 
 /**
@@ -679,31 +714,49 @@ void gridpack::powerflow::PFBus::getRemoteRegHeadroom(double &up, double &down)
   int orig = getOriginalIndex();
   for (size_t i = 0; i < p_gstatus.size(); i++) {
     if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
-    up += std::max(p_qmax[i]-p_qg[i], 0.0);
-    down += std::max(p_qg[i]-p_qmin[i], 0.0);
+    up += p_qmax[i]-p_qg[i];
+    down += p_qg[i]-p_qmin[i];
   }
+  up = std::max(up, 0.0);
+  down = std::max(down, 0.0);
+}
+
+/**
+ * True if generators that regulate a remote bus are beyond their limits
+ */
+bool gridpack::powerflow::PFBus::remoteRegOutside()
+{
+  if (isIsolated()) return false;
+  int orig = getOriginalIndex();
+  double q = 0.0, lo = 0.0, hi = 0.0;
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
+    q += p_qg[i];
+    lo += p_qmin[i];
+    hi += p_qmax[i];
+  }
+  return q > hi + 1.0e-6 || q < lo - 1.0e-6;
 }
 
 /**
  * Change the output of generators that regulate a remote bus
- * @param dq change in Mvar, shared by headroom and held within limits
+ * @param dq change in Mvar, held within limits; zero only shares again
  */
 void gridpack::powerflow::PFBus::addRemoteRegQ(double dq)
 {
-  double up, down;
-  getRemoteRegHeadroom(up, down);
-  double room = dq > 0.0 ? up : down;
-  if (room <= 0.0) return;
-  double frac = std::min(fabs(dq)/room, 1.0);
+  if (isIsolated()) return;
   int orig = getOriginalIndex();
+  std::vector<int> units;
+  double q = dq, lo = 0.0, hi = 0.0;
   for (size_t i = 0; i < p_gstatus.size(); i++) {
     if (p_gstatus[i] != 1 || p_ireg[i] == 0 || p_ireg[i] == orig) continue;
-    if (dq > 0.0) {
-      p_qg[i] += frac*std::max(p_qmax[i]-p_qg[i], 0.0);
-    } else {
-      p_qg[i] -= frac*std::max(p_qg[i]-p_qmin[i], 0.0);
-    }
+    units.push_back(static_cast<int>(i));
+    q += p_qg[i];
+    lo += p_qmin[i];
+    hi += p_qmax[i];
   }
+  if (units.empty()) return;
+  shareGenQ(std::min(hi, std::max(lo, q)), units, p_qg);
 }
 
 /**
@@ -1040,6 +1093,7 @@ void gridpack::powerflow::PFBus::load(
   p_qmin_orig.clear();
   p_qmax_orig.clear();
   p_rmpct.clear();
+  p_mbase.clear();
   p_gid.clear();
   p_pt.clear();
   p_pb.clear();
@@ -1155,7 +1209,10 @@ void gridpack::powerflow::PFBus::load(
         int ireg = 0;
         data->getValue(GENERATOR_IREG, &ireg, i);
         p_ireg.push_back(ireg);
-        p_rmpct.push_back(gstatus ? rmpct : 0.0);  // Zero RMPCT for offline generators
+        p_rmpct.push_back(rmpct);
+        double mbase = 0.0;
+        data->getValue(GENERATOR_MBASE, &mbase, i);
+        p_mbase.push_back(mbase);
 	if(gstatus) {
 	  p_pFac.push_back(pt - pb);
 	  pcaptot += pt - pb;
@@ -1267,15 +1324,34 @@ void gridpack::powerflow::PFBus::load(
   }
   // Warm-start Q-limit pre-saturation: scheduled QG at QMAX/QMIN -> start as PQ.
   p_load_warning.clear();
+  double sched_qg = 0.0;
+  for (i = 0; i < p_ngen; i++) {
+    if (p_gstatus[i] == 1) sched_qg += p_qg[i];
+  }
+  // remote units start inside their total limits, shared by the common rule
+  if (p_isPV && p_qlim && p_ireg_remote_bus != 0) {
+    std::vector<int> units;
+    double lo = 0.0, hi = 0.0;
+    for (i = 0; i < p_ngen; i++) {
+      if (p_gstatus[i] != 1) continue;
+      units.push_back(i);
+      lo += p_qmin[i];
+      hi += p_qmax[i];
+    }
+    if (!units.empty()) {
+      shareGenQ(std::min(hi, std::max(lo, sched_qg)), units, p_qg);
+      for (i = 0; i < p_ngen; i++) p_saveQg[i] = p_qg[i];
+    }
+  }
   if (p_isPV && p_qlim && p_initStartMode != INIT_START_FLAT) {
     double total_qg = 0.0, total_qmax = 0.0, total_qmin = 0.0;
     for (i = 0; i < p_ngen; i++) {
       if (p_gstatus[i] == 1) {
-        total_qg   += p_qg[i];
         total_qmax += p_qmax[i];
         total_qmin += p_qmin[i];
       }
     }
+    total_qg = sched_qg;  // as scheduled, for the checks and the warning
     if (total_qg >= total_qmax - p_qlim_deadband
         || total_qg <= total_qmin + p_qlim_deadband) {
       const bool qg_high = total_qg >= total_qmax - p_qlim_deadband;
@@ -1315,13 +1391,6 @@ void gridpack::powerflow::PFBus::load(
           }
         p_qlim_dir = p_loadQlimDir = picked;
         p_qlim_vset = p_loadQlimVset = vset;
-      } else {
-        // start inside the limits
-        for (i = 0; i < p_ngen; i++)
-          if (p_gstatus[i] == 1) {
-            p_qg[i] = std::min(p_qmax[i], std::max(p_qmin[i], p_qg[i]));
-            p_saveQg[i] = p_qg[i];
-          }
       }
       // Report inconsistent data: QG outside its limits, or V vs VS
       // moving QG to the other limit.

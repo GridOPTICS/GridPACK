@@ -20,6 +20,9 @@ functionality appears in the develop branch.
       regulating generators; the regulated bus is released at the limits
     - Generators resume voltage control when reactive limits no longer bind
     - `pf.x` returns exit code 3 when the power flow does not converge
+    - Regulating buses hold the generator voltage setpoint on warm start
+    - With reactive limits enabled, regulating generators share Mvar by MW
+      output or unequal RMPCT
     - A generator held at a reactive limit when the case is loaded keeps
       that limit in later solves
     - Power flow stops with a message for RAW versions 30 to 32, which are
