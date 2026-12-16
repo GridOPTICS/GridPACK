@@ -854,9 +854,10 @@ bool gridpack::powerflow::PFAppModule::solve()
     }
 
     // 2b. Return buses from a reactive limit to voltage control
+    int nback = 0;
     if (p_qlim) {
       bool cycling = false;
-      int nback = p_factory->reholdQlimBuses(1.0e-4, cycling);
+      nback = p_factory->reholdQlimBuses(1.0e-4, cycling);
       if (nback > 0) {
         if (!p_no_print) {
           sprintf(ioBuf, "%d bus(es) at a reactive limit returned to voltage"
@@ -875,8 +876,9 @@ bool gridpack::powerflow::PFAppModule::solve()
       }
     }
 
+    // shunts and taps wait while a bus returns to voltage control
     // 3. Switched shunt check (NEW)
-    if (p_switchedShunt) {
+    if (p_switchedShunt && nback == 0) {
       if (!p_factory->checkSwitchedShuntViolations()) {
         if (!p_no_print) {
           sprintf(ioBuf,"Switched shunt adjustments made at controller iter %d\n", ctrl_iter);
@@ -887,7 +889,7 @@ bool gridpack::powerflow::PFAppModule::solve()
     }
 
     // 4. LTC tap adjustment check
-    if (p_ltc) {
+    if (p_ltc && nback == 0) {
       if (!p_factory->checkLTCViolations()) {
         if (!p_no_print) {
           sprintf(ioBuf,"LTC tap adjustments made at controller iter %d\n", ctrl_iter);
