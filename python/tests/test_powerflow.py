@@ -152,8 +152,8 @@ def test_qg_at_qmax_with_v_above_vs_is_reported(tests_data_dir, tmp_path):
 
 
 @pytest.mark.integration
-def test_warm_start_keeps_saved_vm_and_reports_it(tests_data_dir, tmp_path):
-    # Bus 8 saved at V 1.08, VS 1.09, QG inside its limits: holds 1.08, warns once.
+def test_warm_start_holds_vs_and_reports_saved_vm(tests_data_dir, tmp_path):
+    # Bus 8 saved at V 1.08, VS 1.09, QG inside its limits: holds 1.09, warns once.
     raw = (tests_data_dir / "IEEE14.raw").read_text()
     bus8 = "   1,1.09000, -13.3600,'BUS-8"
     assert bus8 in raw
@@ -171,8 +171,8 @@ def test_warm_start_keeps_saved_vm_and_reports_it(tests_data_dir, tmp_path):
         cwd=tmp_path,
     )
     assert r.returncode == 0, f"stdout:\n{r.stdout}\nstderr:\n{r.stderr}"
-    assert abs(_parse_float(r.stdout, "V8=") - 1.08) < 1e-5
-    assert r.stdout.count("Bus 8 holds saved VM 1.08000, not VS 1.09000") == 1, r.stdout
+    assert abs(_parse_float(r.stdout, "V8=") - 1.09) < 1e-5
+    assert r.stdout.count("Bus 8 saved VM 1.08000 differs from VS 1.09000") == 1, r.stdout
 
 
 @pytest.mark.integration
