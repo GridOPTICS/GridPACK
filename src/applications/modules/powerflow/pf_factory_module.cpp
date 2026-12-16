@@ -1190,6 +1190,55 @@ void gridpack::powerflow::PFFactoryModule::setupIREGPointers()
 }
 
 /**
+ * Copy solved generator output from owners to ghost buses
+ */
+void gridpack::powerflow::PFFactoryModule::syncGenOutput()
+{
+  int nbus = p_network->numBuses();
+  int ntot = p_network->totalBuses();
+  if (ntot == 0) return;
+  std::vector<double> none, pg, qg;
+  // units per bus, by global bus index
+  std::vector<int> ngen(ntot, 0);
+  int i, k;
+  for (i = 0; i < nbus; i++) {
+    gridpack::powerflow::PFBus *bus = p_network->getBus(i).get();
+    bus->setOwnerGenPQ(none, none);
+    if (!p_network->getActiveBus(i)) continue;
+    ngen[p_network->getGlobalBusIndex(i)] =
+      static_cast<int>(bus->getGenerators().size());
+  }
+  p_network->communicator().sum(&ngen[0], ntot);
+  std::vector<int> off(ntot+1, 0);
+  for (i = 0; i < ntot; i++) off[i+1] = off[i] + ngen[i];
+  if (off[ntot] == 0) return;
+  std::vector<double> buf(2*off[ntot], 0.0);
+  for (i = 0; i < nbus; i++) {
+    if (!p_network->getActiveBus(i)) continue;
+    int g = p_network->getGlobalBusIndex(i);
+    if (ngen[g] == 0) continue;
+    p_network->getBus(i)->solvedGenPQ(pg, qg);
+    for (k = 0; k < ngen[g]; k++) {
+      buf[2*(off[g]+k)] = pg[k];
+      buf[2*(off[g]+k)+1] = qg[k];
+    }
+  }
+  p_network->communicator().sum(&buf[0], static_cast<int>(buf.size()));
+  for (i = 0; i < nbus; i++) {
+    if (p_network->getActiveBus(i)) continue;
+    int g = p_network->getGlobalBusIndex(i);
+    if (ngen[g] == 0) continue;
+    pg.assign(ngen[g], 0.0);
+    qg.assign(ngen[g], 0.0);
+    for (k = 0; k < ngen[g]; k++) {
+      pg[k] = buf[2*(off[g]+k)];
+      qg[k] = buf[2*(off[g]+k)+1];
+    }
+    p_network->getBus(i)->setOwnerGenPQ(pg, qg);
+  }
+}
+
+/**
  * Move reactive power from remotely regulated buses to the generators
  * that regulate them, and release a bus when they reach their limits
  * @param deadband reactive power tolerance in Mvar

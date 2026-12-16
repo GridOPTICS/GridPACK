@@ -483,10 +483,45 @@ class PFBus
      * Share reactive power among generators at this bus
      * @param q total in Mvar
      * @param units indices of the units that share it
-     * @param qg unit values, set within each unit's limits
+     * @param mw MW of each unit, used as weight
+     * @param limits keep each unit within its limits
+     * @param qg unit values
+     * @return part of q that the units cannot take
      */
-    void shareGenQ(double q, const std::vector<int> &units,
+    double shareGenQ(double q, const std::vector<int> &units,
+        const std::vector<double> &mw, bool limits,
         std::vector<double> &qg) const;
+
+    /**
+     * Solved output of each generator at this bus
+     * @param pg MW of each unit, zero if offline
+     * @param qg Mvar of each unit, zero if offline
+     */
+    void solvedGenPQ(std::vector<double> &pg, std::vector<double> &qg);
+
+    /**
+     * Set the solved generator output of the owner on a ghost copy
+     * @param pg MW of each unit; empty clears it
+     * @param qg Mvar of each unit
+     */
+    void setOwnerGenPQ(const std::vector<double> &pg,
+        const std::vector<double> &qg);
+
+    /**
+     * Generator MW as scheduled
+     * @param genId generator ID
+     * @return scheduled MW
+     */
+    double getGenPSchedule(const std::string& genId);
+
+    /**
+     * Write solved generator output to the data collection
+     * @param data data collection of this bus
+     * @param orig also replace the input MW and Mvar
+     */
+    void saveGenData(
+        boost::shared_ptr<gridpack::component::DataCollection> data,
+        bool orig);
 
     /**
      * Fill units in proportion to their weights, each within its limits
@@ -835,6 +870,7 @@ class PFBus
     std::vector<double> p_qmax_orig, p_qmin_orig, p_pFac_orig, p_qFac_orig;
     std::vector<double> p_rmpct;  // RMPCT: reactive power participation factor (PSS/E)
     std::vector<double> p_mbase;  // unit MVA base
+    std::vector<double> p_ownerPg, p_ownerQg;  // owner's solved output on a ghost
     std::vector<double> p_vs;
     std::vector<int> p_ireg;          // IREG: remote regulated bus number per generator
     std::vector<std::string> p_gid;

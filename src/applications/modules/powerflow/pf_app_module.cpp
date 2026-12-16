@@ -956,7 +956,7 @@ bool gridpack::powerflow::PFAppModule::solve()
           // Adjust the first generator's Pg on the area slack bus
           std::vector<std::string> gens = sbus->getGenerators();
           if (gens.size() > 0) {
-            double pg_old = sbus->getGenPOutput(gens[0]);
+            double pg_old = sbus->getGenPSchedule(gens[0]);
             double pg_new = pg_old - error;
             sbus->setGeneratorRealPower(gens[0], pg_new,
                 p_network->getBusData(lids[0]).get());
@@ -1415,6 +1415,7 @@ void gridpack::powerflow::PFAppModule::exportPSSE23(std::string &filename)
  */
 void gridpack::powerflow::PFAppModule::saveData()
 {
+  p_factory->syncGenOutput();
   p_factory->saveData();
 }
 
@@ -1425,6 +1426,7 @@ void gridpack::powerflow::PFAppModule::saveData()
  */
 void gridpack::powerflow::PFAppModule::saveDataAlsotoOrg()
 {
+  p_factory->syncGenOutput();
   p_factory->saveDataAlsotoOrg();
 }
 

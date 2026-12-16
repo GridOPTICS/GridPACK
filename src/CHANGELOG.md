@@ -23,6 +23,8 @@ functionality appears in the develop branch.
     - Regulating buses hold the generator voltage setpoint on warm start
     - With reactive limits enabled, regulating generators share Mvar by MW
       output or unequal RMPCT
+    - Text, CSV, saved data and RAW export report the same solved generator
+      MW and Mvar, including the slack bus
     - A generator held at a reactive limit when the case is loaded keeps
       that limit in later solves
     - Power flow stops with a message for RAW versions 30 to 32, which are

@@ -97,6 +97,8 @@ class ExportGen23
               data->getValue(GENERATOR_PG,&rval, j);
               flagtmp = false;
             }
+            // solved MW if saved
+            if (data->getValue("GENERATOR_PF_PG",&rval, j)) flagtmp = false;
 
             if (flagtmp){
               sprintf(ptr," %18.11f,",rval*100.0);
@@ -118,6 +120,8 @@ class ExportGen23
               data->getValue(GENERATOR_QG,&rval, j);
               flagtmp = false;
             }
+            // solved Mvar if saved
+            if (data->getValue("GENERATOR_PF_QG",&rval, j)) flagtmp = false;
 
             if (flagtmp){
               sprintf(ptr," %18.11f,",rval*100.0);

@@ -92,6 +92,11 @@ class PFFactoryModule
     void updateQg(int busID, std::string genID, double value);
 
     /**
+     * Copy solved generator output from owners to ghost buses
+     */
+    void syncGenOutput();
+
+    /**
      * Create the PQ 
      */
     void setPQ(void);

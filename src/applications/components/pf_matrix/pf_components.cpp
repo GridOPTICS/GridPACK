@@ -378,7 +378,7 @@ bool gridpack::powerflow::PFBus::chkQlim(double q_deadband)
     if (p_gstatus[i] == 1) units.push_back(i);
   }
   std::vector<double> q_assigned(p_qg);
-  shareGenQ(Q_required, units, q_assigned);
+  shareGenQ(Q_required, units, p_pg, true, q_assigned);
 
   // Total limits of the online units
   double Q_max_total = 0.0;
@@ -506,8 +506,9 @@ double gridpack::powerflow::PFBus::fillGenQ(double q,
 /**
  * Share reactive power among generators at this bus
  */
-void gridpack::powerflow::PFBus::shareGenQ(double q,
-    const std::vector<int> &units, std::vector<double> &qg) const
+double gridpack::powerflow::PFBus::shareGenQ(double q,
+    const std::vector<int> &units, const std::vector<double> &mw,
+    bool limits, std::vector<double> &qg) const
 {
   // units without a reactive range keep their value
   std::vector<int> reg;
@@ -521,7 +522,7 @@ void gridpack::powerflow::PFBus::shareGenQ(double q,
       q -= p_qmax[u];
     }
   }
-  if (reg.empty()) return;
+  if (reg.empty()) return q;
   // weights: unequal participation, else MW output
   double rlo = p_rmpct[reg[0]], rhi = rlo;
   bool mbase = true;
@@ -533,13 +534,14 @@ void gridpack::powerflow::PFBus::shareGenQ(double q,
   bool byPct = rhi - rlo > 1.0e-6;
   double wmax = 0.0;
   for (k = 0; k < reg.size(); k++) {
-    wmax = std::max(wmax, byPct ? p_rmpct[reg[k]] : fabs(p_pg[reg[k]]));
+    wmax = std::max(wmax, byPct ? p_rmpct[reg[k]] : fabs(mw[reg[k]]));
   }
   std::vector<int> a, b;
   std::vector<double> wa, wb;
+  double wsum = 0.0;
   for (k = 0; k < reg.size(); k++) {
     int u = reg[k];
-    double w = byPct ? p_rmpct[u] : fabs(p_pg[u]);
+    double w = byPct ? p_rmpct[u] : fabs(mw[u]);
     // a negligible weight counts as none
     if (w <= 1.0e-9*wmax) w = 0.0;
     // units without a weight share by MVA base, else by reactive range
@@ -547,10 +549,23 @@ void gridpack::powerflow::PFBus::shareGenQ(double q,
     if (w > 0.0) {
       a.push_back(u);
       wa.push_back(w);
+      wsum += w;
     } else {
       b.push_back(u);
       wb.push_back(w0);
     }
+  }
+  if (!limits) {
+    // no limits: weighted units take everything
+    if (a.empty()) {
+      a = b;
+      wa = wb;
+      for (k = 0; k < wa.size(); k++) wsum += wa[k];
+    } else {
+      for (k = 0; k < b.size(); k++) qg[b[k]] = 0.0;
+    }
+    for (k = 0; k < a.size(); k++) qg[a[k]] = q*wa[k]/wsum;
+    return 0.0;
   }
   // unweighted units start nearest zero and take what the others cannot
   double qb = 0.0;
@@ -559,7 +574,121 @@ void gridpack::powerflow::PFBus::shareGenQ(double q,
     qb += qg[b[k]];
   }
   double left = fillGenQ(q - qb, a, wa, qg);
-  if (!b.empty() && fabs(left) > 1.0e-12) fillGenQ(qb + left, b, wb, qg);
+  if (!b.empty() && fabs(left) > 1.0e-12) left = fillGenQ(qb + left, b, wb, qg);
+  return left;
+}
+
+/**
+ * Set the solved generator output of the owner on a ghost copy
+ */
+void gridpack::powerflow::PFBus::setOwnerGenPQ(const std::vector<double> &pg,
+    const std::vector<double> &qg)
+{
+  p_ownerPg = pg;
+  p_ownerQg = qg;
+}
+
+/**
+ * Generator MW as scheduled
+ */
+double gridpack::powerflow::PFBus::getGenPSchedule(const std::string& genId)
+{
+  for (size_t i = 0; i < p_pg.size(); i++) {
+    if (p_gid[i] == genId) return p_pg[i];
+  }
+  return 0.0;
+}
+
+/**
+ * Write solved generator output to the data collection
+ */
+void gridpack::powerflow::PFBus::saveGenData(
+    boost::shared_ptr<gridpack::component::DataCollection> data, bool orig)
+{
+  std::vector<double> pgv, qgv;
+  solvedGenPQ(pgv, qgv);
+  for (size_t k = 0; k < pgv.size(); k++) {
+    int i = static_cast<int>(k);
+    // per unit for dynamic simulation
+    double rval = pgv[i]/p_sbase;
+    if (!data->setValue("GENERATOR_PF_PGEN",rval,i)) {
+      data->addValue("GENERATOR_PF_PGEN",rval,i);
+    }
+    rval = qgv[i]/p_sbase;
+    if (!data->setValue("GENERATOR_PF_QGEN",rval,i)) {
+      data->addValue("GENERATOR_PF_QGEN",rval,i);
+    }
+    // MW and Mvar for the RAW export
+    if (!data->setValue("GENERATOR_PF_PG",pgv[i],i)) {
+      data->addValue("GENERATOR_PF_PG",pgv[i],i);
+    }
+    if (!data->setValue("GENERATOR_PF_QG",qgv[i],i)) {
+      data->addValue("GENERATOR_PF_QG",qgv[i],i);
+    }
+    if (orig) {
+      data->setValue(GENERATOR_PG,pgv[i],i);
+      data->setValue(GENERATOR_QG,qgv[i],i);
+    }
+  }
+}
+
+/**
+ * Solved output of each generator at this bus
+ */
+void gridpack::powerflow::PFBus::solvedGenPQ(std::vector<double> &pg,
+    std::vector<double> &qg)
+{
+  int ngen = static_cast<int>(p_gstatus.size());
+  pg.assign(ngen, 0.0);
+  qg.assign(ngen, 0.0);
+  // a ghost copy uses the values of its owner
+  if (static_cast<int>(p_ownerPg.size()) == ngen) {
+    pg = p_ownerPg;
+    qg = p_ownerQg;
+    return;
+  }
+  if (ngen == 0 || isIsolated()) return;
+  bool ref = getReferenceBus();
+  if (ref) calculatePowerInjection();
+  double pl = 0.0, ql = 0.0, pzip, qzip;
+  for (size_t k = 0; k < p_pl.size(); k++) {
+    if (p_lstatus[k] == 1) {
+      pl += p_pl[k];
+      ql += p_ql[k];
+    }
+  }
+  getZIPLoadPower(p_v, pzip, qzip);
+  pl += pzip;
+  ql += qzip;
+  std::vector<int> units;
+  // slack MW by capacity share of the online units, else equally
+  double fac = 0.0;
+  for (int i = 0; i < ngen; i++) {
+    if (p_gstatus[i] != 1) continue;
+    units.push_back(i);
+    fac += p_pFac[i];
+  }
+  for (size_t k = 0; k < units.size(); k++) {
+    int i = units[k];
+    pg[i] = p_pg[i];
+    if (ref) pg[i] = (p_Pinj*p_sbase+pl)*(fac > 0.0 ? p_pFac[i]/fac
+                                                    : 1.0/units.size());
+    qg[i] = p_qg[i];
+  }
+  // the solve sets unit Mvar only where limits are checked
+  if (units.empty() || !(ref || (p_isPV && !p_qlim))) return;
+  double left = shareGenQ(p_Qinj*p_sbase+ql, units, pg, p_qlim, qg);
+  if (left == 0.0) return;
+  // a slack bus beyond its limits: the rest by reactive range
+  double range = 0.0;
+  for (size_t k = 0; k < units.size(); k++) {
+    range += p_qmax[units[k]] - p_qmin[units[k]];
+  }
+  for (size_t k = 0; k < units.size(); k++) {
+    int u = units[k];
+    qg[u] += range > 0.0 ? left*(p_qmax[u]-p_qmin[u])/range
+                         : left/units.size();
+  }
 }
 
 /**
@@ -756,7 +885,7 @@ void gridpack::powerflow::PFBus::addRemoteRegQ(double dq)
     hi += p_qmax[i];
   }
   if (units.empty()) return;
-  shareGenQ(std::min(hi, std::max(lo, q)), units, p_qg);
+  shareGenQ(std::min(hi, std::max(lo, q)), units, p_pg, true, p_qg);
 }
 
 /**
@@ -1287,6 +1416,15 @@ void gridpack::powerflow::PFBus::load(
         p_pFac[i] = p_pFac[i]/pcaptot;
         p_pFac_orig[i] = p_pFac[i];
       }
+    } else if (p_ngen > 1) {
+      // no capacity data: online units share equally
+      int non = 0;
+      for (i=0; i<p_ngen; i++) non += p_gstatus[i] == 1 ? 1 : 0;
+      for (i=0; i<p_ngen; i++) {
+        p_pFac[i] = (non > 0 && p_gstatus[i] == 1) ? 1.0/non : 0.0;
+        p_pFac_orig[i] = p_pFac[i];
+      }
+      if (non == 0) p_pFac[0] = p_pFac_orig[0] = 1.0;
     } else {
       p_pFac[0] = 1.0;
       p_pFac_orig[0] = p_pFac[0];
@@ -1339,7 +1477,7 @@ void gridpack::powerflow::PFBus::load(
       hi += p_qmax[i];
     }
     if (!units.empty()) {
-      shareGenQ(std::min(hi, std::max(lo, sched_qg)), units, p_qg);
+      shareGenQ(std::min(hi, std::max(lo, sched_qg)), units, p_pg, true, p_qg);
       for (i = 0; i < p_ngen; i++) p_saveQg[i] = p_qg[i];
     }
   }
@@ -1831,12 +1969,10 @@ std::vector<std::string> gridpack::powerflow::PFBus::getLoads()
  */
 double gridpack::powerflow::PFBus::getTotalReactiveOutput()
 {
+  std::vector<double> pg, qg;
+  solvedGenPQ(pg, qg);
   double totalQgen = 0.0;
-  for (int i = 0; i < p_ngen; i++) {
-    if (p_gstatus[i] == 1) {
-      totalQgen += p_qg[i];
-    }
-  }
+  for (size_t i = 0; i < qg.size(); i++) totalQgen += qg[i];
   return totalQgen;
 }
 
@@ -1847,8 +1983,10 @@ double gridpack::powerflow::PFBus::getTotalReactiveOutput()
  */
 double gridpack::powerflow::PFBus::getGenPOutput(const std::string& genId)
 {
-  for (int i = 0; i < p_ngen; i++) {
-    if (p_gid[i] == genId) return p_pg[i];
+  std::vector<double> pg, qg;
+  solvedGenPQ(pg, qg);
+  for (size_t i = 0; i < pg.size(); i++) {
+    if (p_gid[i] == genId) return pg[i];
   }
   return 0.0;
 }
@@ -1860,8 +1998,10 @@ double gridpack::powerflow::PFBus::getGenPOutput(const std::string& genId)
  */
 double gridpack::powerflow::PFBus::getGenQOutput(const std::string& genId)
 {
-  for (int i = 0; i < p_ngen; i++) {
-    if (p_gid[i] == genId) return p_qg[i];
+  std::vector<double> pg, qg;
+  solvedGenPQ(pg, qg);
+  for (size_t i = 0; i < qg.size(); i++) {
+    if (p_gid[i] == genId) return qg[i];
   }
   return 0.0;
 }
@@ -2301,79 +2441,11 @@ bool gridpack::powerflow::PFBus::serialWrite(char *string, const int bufsize,
     char *cptr = string;
     int i, len, slen = 0;
     int ngen=p_pFac.size();
-    // Evalate p_Pinj and p_Qinj if bus is reference bus. This is skipped when
-    // evaluating matrix elements.
-#ifndef LARGE_MATRIX
-    if (getReferenceBus() || isIsolated()) {
-      std::vector<boost::shared_ptr<BaseComponent> > branches;
-      getNeighborBranches(branches);
-      int size = branches.size();
-      double P, Q, p, q;
-      P = 0.0;
-      Q = 0.0;
-      for (i=0; i<size; i++) {
-        gridpack::powerflow::PFBranch *branch
-          = dynamic_cast<gridpack::powerflow::PFBranch*>(branches[i].get());
-        branch->getPQ(this, &p, &q);
-        P += p;
-        Q += q;
-      }
-      // Also add bus i's own Pi, Qi
-      P += p_v*p_v*p_ybusr;
-      Q += p_v*p_v*(-p_ybusi);
-      p_Pinj = P;
-      p_Qinj = Q;
-    }
-#endif
-    double pl =0.0;
-    double ql =0.0;
-    for (i=0; i<p_pl.size(); i++) {
-      if (p_lstatus[i] == 1) {
-        pl += p_pl[i];
-        ql += p_ql[i];
-      }
-    }
-    // Add voltage-dependent ZIP load at solved voltage
-    {
-      double pzip, qzip;
-      getZIPLoadPower(p_v, pzip, qzip);
-      pl += pzip;
-      ql += qzip;
-    }
+    std::vector<double> pgv, qgv;
+    solvedGenPQ(pgv, qgv);
     for (i=0; i<ngen; i++) {
-      double pval = 0.0;
-      double qval = 0.0;
-
-      if(getReferenceBus()) {
-	pval = p_pFac[i]*(p_Pinj*p_sbase+pl);
-	// Use p_qFac for Q distribution (based on Qmax capability)
-	qval = p_qFac[i]*(p_Qinj*p_sbase+ql);
-      } else if (p_isPV) {
-	if(p_gstatus[i]) {
-	  pval = p_pg[i];
-	  if (p_qlim) {
-	    // When qlim=true, use p_qg which is set by chkQlim() with RMPCT-based distribution
-	    qval = p_qg[i];
-	  } else {
-	    // When qlim=false, chkQlim() is not called, so calculate Q from p_Qinj
-	    // Use p_qFac (Qmax-based) to distribute Q among generators with reactive capability
-	    // Generators with Qmax=Qmin=0 get p_qFac=0, so they won't be assigned Q they can't provide
-	    qval = p_qFac[i]*(p_Qinj*p_sbase+ql);
-	  }
-	} else {
-	  pval = 0.0;
-	  qval = 0.0;
-	}
-      } else {
-	if(p_gstatus[i]) {
-	  pval = p_pg[i];
-	  qval = p_qg[i];
-	} else {
-	  pval = 0.0;
-	  qval = 0.0;
-	}
-      }
-      if (isIsolated()) pval = qval = 0.0;  // De-energized: no output.
+      double pval = pgv[i];
+      double qval = qgv[i];
       if (!strcmp(signal,"power")) {
         sprintf(sbuf, "     %6d      %s   %12.6f      %12.6f\n",
             getOriginalIndex(),p_gid[i].c_str(),pval,qval);
@@ -2524,103 +2596,7 @@ void gridpack::powerflow::PFBus::saveData(
   if (!data->setValue("BUS_TYPE",p_type)) {
     data->addValue("BUS_TYPE",p_type);
   }
-  int ngen=p_pFac.size();
-  // Evalate p_Pinj and p_Qinj if bus is reference bus. This is skipped when
-  // evaluating matrix elements.
-#ifndef LARGE_MATRIX
-  if (getReferenceBus() || isIsolated()) {
-    std::vector<boost::shared_ptr<BaseComponent> > branches;
-    getNeighborBranches(branches);
-    int size = branches.size();
-    double P, Q, p, q;
-    P = 0.0;
-    Q = 0.0;
-    for (i=0; i<size; i++) {
-      gridpack::powerflow::PFBranch *branch
-        = dynamic_cast<gridpack::powerflow::PFBranch*>(branches[i].get());
-      branch->getPQ(this, &p, &q);
-      P += p;
-      Q += q;
-    }
-    // Also add bus i's own Pi, Qi
-    P += p_v*p_v*p_ybusr;
-    Q += p_v*p_v*(-p_ybusi);
-    p_Pinj = P;
-    p_Qinj = Q;
-  }
-#endif
-  double pl=0.0;
-  double ql=0.0;
-  for (i=0; i<p_pl.size(); i++) {
-    if (p_lstatus[i] == 1) {
-      pl += p_pl[i];
-      ql += p_ql[i];
-    }
-  }
-  // Add voltage-dependent ZIP load at solved voltage
-  {
-    double pzip, qzip;
-    getZIPLoadPower(p_v, pzip, qzip);
-    pl += pzip;
-    ql += qzip;
-  }
-  for (i=0; i<ngen; i++) {
-    if(getReferenceBus()) {
-      rval = p_pFac[i]*(p_Pinj+pl/p_sbase);
-      if (!data->setValue("GENERATOR_PF_PGEN",rval,i)) {
-	data->addValue("GENERATOR_PF_PGEN",rval,i);
-      }
-      // Use p_qFac for Q distribution (based on Qmax capability)
-      rval = p_qFac[i]*(p_Qinj+ql/p_sbase);
-      if (!data->setValue("GENERATOR_PF_QGEN",rval,i)) {
-	data->addValue("GENERATOR_PF_QGEN",rval,i);
-      }
-    } else if (p_isPV) {
-      if (p_gstatus[i]) {
-        if (!data->setValue("GENERATOR_PF_PGEN",p_pg[i]/p_sbase,i)) {
-	  data->addValue("GENERATOR_PF_PGEN",p_pg[i]/p_sbase,i);
-        }
-        if (p_qlim) {
-          // When qlim=true, use p_qg which is set by chkQlim() with RMPCT-based distribution
-          rval = p_qg[i]/p_sbase;
-        } else {
-          // When qlim=false, chkQlim() is not called, so calculate Q from p_Qinj
-          // Use p_qFac (Qmax-based) for generators with reactive capability
-          rval = p_qFac[i]*(p_Qinj+ql/p_sbase);
-        }
-        if (!data->setValue("GENERATOR_PF_QGEN",rval,i)) {
-	  data->addValue("GENERATOR_PF_QGEN",rval,i);
-        }
-      } else {
-        if (!data->setValue("GENERATOR_PF_PGEN",0.0,i)) {
-	  data->addValue("GENERATOR_PF_PGEN",0.0,i);
-        }
-        if (!data->setValue("GENERATOR_PF_QGEN",0.0,i)) {
-	  data->addValue("GENERATOR_PF_QGEN",0.0,i);
-        }
-      }
-    } else {
-      if (p_gstatus[i]) {
-        if (!data->setValue("GENERATOR_PF_PGEN",p_pg[i]/p_sbase,i)) {
-	  data->addValue("GENERATOR_PF_PGEN",p_pg[i]/p_sbase,i);
-        }
-      } else {
-        if (!data->setValue("GENERATOR_PF_PGEN",0.0,i)) {
-	  data->addValue("GENERATOR_PF_PGEN",0.0,i);
-        }
-      }
-
-      if (p_gstatus[i]) {
-        if (!data->setValue("GENERATOR_PF_QGEN",p_qg[i]/p_sbase,i)) {
-	  data->addValue("GENERATOR_PF_QGEN",p_qg[i]/p_sbase,i);
-        }
-      } else {
-        if (!data->setValue("GENERATOR_PF_QGEN",0.0,i)) {
-	  data->addValue("GENERATOR_PF_QGEN",0.0,i);
-        }
-      }
-    }
-  }
+  saveGenData(data, false);
 }
 
 /**
@@ -2653,61 +2629,7 @@ void gridpack::powerflow::PFBus::saveDataAlsotoOrg(
   if (!data->setValue("BUS_TYPE",p_type)) {
     data->addValue("BUS_TYPE",p_type);
   }
-  int ngen=p_pFac.size();
-  // Evalate p_Pinj and p_Qinj if bus is reference bus. This is skipped when
-  // evaluating matrix elements.
-#ifndef LARGE_MATRIX
-  if (getReferenceBus() || isIsolated()) {
-    std::vector<boost::shared_ptr<BaseComponent> > branches;
-    getNeighborBranches(branches);
-    int size = branches.size();
-    double P, Q, p, q;
-    P = 0.0;
-    Q = 0.0;
-    for (i=0; i<size; i++) {
-      gridpack::powerflow::PFBranch *branch
-        = dynamic_cast<gridpack::powerflow::PFBranch*>(branches[i].get());
-      branch->getPQ(this, &p, &q);
-      P += p;
-      Q += q;
-    }
-    // Also add bus i's own Pi, Qi
-    P += p_v*p_v*p_ybusr;
-    Q += p_v*p_v*(-p_ybusi);
-    p_Pinj = P;
-    p_Qinj = Q;
-  }
-#endif
-  double pl=0.0;
-  double ql=0.0;
-  for (i=0; i<p_pl.size(); i++) {
-    if (p_lstatus[i] == 1) {
-      pl += p_pl[i];
-      ql += p_ql[i];
-    }
-  }
-  // Add voltage-dependent ZIP load at solved voltage
-  {
-    double pzip, qzip;
-    getZIPLoadPower(p_v, pzip, qzip);
-    pl += pzip;
-    ql += qzip;
-  }
-  for (i=0; i<ngen; i++) {
-    rval = p_pFac[i]*(p_Pinj+pl/p_sbase);
-    if (!data->setValue("GENERATOR_PF_PGEN",rval,i)) {
-      data->addValue("GENERATOR_PF_PGEN",rval,i);
-    }
-	data->setValue(GENERATOR_PG,rval*100.0,i); //also modify the original GENERATOR_PG
-
-    // Use p_qFac for Q distribution (based on Qmax capability)
-    rval = p_qFac[i]*(p_Qinj+ql/p_sbase);
-    if (!data->setValue("GENERATOR_PF_QGEN",rval,i)) {
-      data->addValue("GENERATOR_PF_QGEN",rval,i);
-    }
-	data->setValue(GENERATOR_QG,rval*100.0,i); //also modify the original GENERATOR_QG
-
-  }
+  saveGenData(data, true);
 }
 
 /**
