@@ -55,6 +55,7 @@
 #include <vector>
 #include <iostream>
 #include <cstring>
+#include <cmath>
 #include <stdio.h>
 
 #include "boost/smart_ptr/shared_ptr.hpp"
@@ -540,6 +541,28 @@ bool gridpack::powerflow::PFBus::canLeaveQlim(double tol)
   if (!online) return false;
   if (p_qlim_dir > 0) return p_v > p_qlim_vset + tol;
   return p_v < p_qlim_vset - tol;
+}
+
+/**
+ * Voltage setpoint of the units that regulate this bus
+ */
+bool gridpack::powerflow::PFBus::localSetpoint(int busNumber, double &vset,
+    int &nbad) const
+{
+  vset = 0.0;
+  nbad = 0;
+  int nv = 0;
+  for (size_t i = 0; i < p_gstatus.size(); i++) {
+    // online, able to regulate, and regulating this bus
+    if (p_gstatus[i] != 1 || p_qmax[i] == p_qmin[i]) continue;
+    if (p_ireg[i] != 0 && p_ireg[i] != busNumber) continue;
+    if (!std::isfinite(p_vs[i]) || p_vs[i] <= 0.0) { nbad++; continue; }
+    vset += p_vs[i];
+    nv++;
+  }
+  if (nv == 0) return false;
+  vset /= nv;
+  return true;
 }
 
 /**
@@ -1260,9 +1283,18 @@ void gridpack::powerflow::PFBus::load(
       const bool remote = p_ireg_remote_bus != 0;
       if (!remote) p_isPV = false;
       double vset = 0.0; int nv = 0;
-      for (i = 0; i < p_ngen; i++)
-        if (p_gstatus[i] == 1) { vset += p_vs[i]; nv++; }
-      if (nv > 0) vset /= nv;
+      int busNum = -1, nbadVs = 0;
+      data->getValue(BUS_NUMBER, &busNum);
+      if (!localSetpoint(busNum, vset, nbadVs)) {
+        // no valid setpoint: the saved VM stands in
+        vset = p_voltage;
+        if (remote) {
+          vset = 0.0;
+          for (i = 0; i < p_ngen; i++)
+            if (p_gstatus[i] == 1) { vset += p_vs[i]; nv++; }
+          if (nv > 0) vset /= nv;
+        }
+      }
       int picked = 0;  // +1 QMAX, -1 QMIN, 0 scheduled QG kept
       // Pick the saturated limit from V vs VS (V>VS => QMIN, V<VS => QMAX), not
       // scheduled QG which can be inconsistent. Local regulation only.
@@ -1312,26 +1344,29 @@ void gridpack::powerflow::PFBus::load(
       }
     }
   }
-  // Warm start holds the saved VM; flag regulating buses where it is far from VS.
+  // Start regulating buses at VS after the reactive limit check
   if (p_initStartMode != INIT_START_FLAT && p_qlim && p_ireg_remote_bus == 0
-      && (p_isPV || p_type == 3)) {
-    double vset = 0.0, total_qg = 0.0, total_qmax = 0.0, total_qmin = 0.0;
-    int nv = 0;
-    for (i = 0; i < p_ngen; i++) {
-      if (p_gstatus[i] == 1) {
-        vset += p_vs[i]; nv++;
-        total_qg += p_qg[i]; total_qmax += p_qmax[i]; total_qmin += p_qmin[i];
-      }
-    }
-    if (nv > 0 && fabs(p_voltage - vset / nv) > 1.0e-3) {
-      int bus = -1;
-      data->getValue(BUS_NUMBER, &bus);
-      char buf[256];
+      && (p_isPV || p_type == 3 || p_loadQlimDir != 0)) {
+    double vset = 0.0;
+    int bus = -1, nbad = 0;
+    data->getValue(BUS_NUMBER, &bus);
+    bool ok = localSetpoint(bus, vset, nbad);
+    char buf[256];
+    if (nbad > 0) {
       snprintf(buf, sizeof(buf),
-               "Warning: Bus %d holds saved VM %.5f, not VS %.5f; QG %.3f Mvar"
-               " inside [%.3f, %.3f]\n",
-               bus, p_voltage, vset / nv, total_qg, total_qmin, total_qmax);
+               "Warning: Bus %d has %d generator(s) with an invalid VS; %s\n",
+               bus, nbad, ok ? "not used" : "saved VM is held");
       p_load_warning += buf;
+    }
+    if (ok && (p_isPV || p_type == 3)) {
+      if (fabs(p_voltage - vset) > 1.0e-3) {
+        snprintf(buf, sizeof(buf),
+                 "Warning: Bus %d saved VM %.5f differs from VS %.5f; starting at VS\n",
+                 bus, p_voltage, vset);
+        p_load_warning += buf;
+      }
+      p_v = vset;
+      p_voltage = vset;
     }
   }
 

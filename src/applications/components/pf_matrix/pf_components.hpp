@@ -466,6 +466,15 @@ class PFBus
     void reholdQlim();
 
     /**
+     * Voltage setpoint of the units that regulate this bus
+     * @param busNumber number of this bus
+     * @param vset average setpoint of those units
+     * @param nbad units skipped for an invalid setpoint
+     * @return false if no unit gives a setpoint
+     */
+    bool localSetpoint(int busNumber, double &vset, int &nbad) const;
+
+    /**
      * Number of returns to voltage control
      */
     int getQlimReholds() const { return p_qlim_reholds; }
