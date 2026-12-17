@@ -1030,14 +1030,66 @@ def test_slack_output_is_the_solved_one_on_two_ranks(tests_data_dir,
     _assert_slack_is_solved(_slack_values(r.stdout))
 
 
+# three buses; bus 3 regulates bus 2 through a 0.05 pu reactance
+_CYCLE_RAW = """0,    100.00, 33, 0, 0, 60.00
+Synthetic remote control cycle with reversed voltage sensitivity
+Bus 3 regulates bus 2 through a 0.05 pu reactance.
+1,'BUS-1       ',100.0000,3,1,2,1,1.0,0.0
+2,'BUS-2       ',100.0000,1,1,2,1,1.0,0.0
+3,'BUS-3       ',100.0000,2,1,2,1,1.0,0.0
+0 / END OF BUS DATA, BEGIN LOAD DATA
+0 / END OF LOAD DATA, BEGIN FIXED SHUNT DATA
+0 / END OF FIXED SHUNT DATA, BEGIN GENERATOR DATA
+1,'1 ',0,0,100,-100,1,0,100.000,0.00000,1.00000,0.00000,0.00000,1.00000,1,100.0,100,-100,1,1.0000,0,1.0000,0,1.0000,0,1.0000,0,1.0000
+3,'1 ',0,0,1,-1,1.01,2,100.000,0.00000,1.00000,0.00000,0.00000,1.00000,1,100.0,100,-100,1,1.0000,0,1.0000,0,1.0000,0,1.0000,0,1.0000
+0 / END OF GENERATOR DATA, BEGIN BRANCH DATA
+1,2,'BL',0,-0.1,0,0.00,0.00,0.00,0.00000,0.00000,0.00000,0.00000,1,1,0.0,1,1.0000,0,1.0000,0,1.0000,0,1.0000
+2,3,'BL',0,0.05,0,0.00,0.00,0.00,0.00000,0.00000,0.00000,0.00000,1,1,0.0,1,1.0000,0,1.0000,0,1.0000,0,1.0000
+0 / END OF BRANCH DATA, BEGIN TRANSFORMER DATA
+0 / END OF TRANSFORMER DATA, BEGIN AREA DATA
+   1,    0,     0.000,     3.000,'            '
+0 / END OF AREA DATA, BEGIN TWO-TERMINAL DC DATA
+0 / END OF TWO-TERMINAL DC DATA, BEGIN VOLTAGE SOURCE CONVERTER DATA
+0 / END OF VOLTAGE SOURCE CONVERTER DATA, BEGIN IMPEDANCE CORRECTION DATA
+0 / END OF IMPEDANCE CORRECTION DATA, BEGIN MULTI-TERMINAL DC DATA
+0 / END OF MULTI-TERMINAL DC DATA, BEGIN MULTI-SECTION LINE DATA
+0 / END OF MULTI-SECTION LINE DATA, BEGIN ZONE DATA
+   2,'ZONE_2  '
+0 / END OF ZONE DATA, BEGIN INTER-AREA TRANSFER DATA
+0 / END OF INTER-AREA TRANSFER DATA, BEGIN OWNER DATA
+    1,'1'
+0 / END OF OWNER DATA, BEGIN FACTS CONTROL DEVICE DATA
+0 / END OF FACTS CONTROL DEVICE DATA, BEGIN SWITCHED SHUNT DATA
+0 /END OF SWITCHED SHUNT DATA, BEGIN GNE DEVICE DATA
+0 /END OF GNE DEVICE DATA
+Q
+"""
+
+_CYCLE_XML = """<?xml version="1.0" encoding="utf-8"?>
+<Configuration>
+  <Powerflow>
+    <networkConfiguration>remote_reg_cycle.raw</networkConfiguration>
+    <maxIteration>50</maxIteration>
+    <tolerance>1.0e-6</tolerance>
+    <qlim>true</qlim>
+    <LinearSolver>
+      <PETScOptions>
+        -ksp_type richardson
+        -pc_type lu
+        -pc_factor_mat_solver_type superlu_dist
+        -ksp_max_it 1
+      </PETScOptions>
+    </LinearSolver>
+  </Powerflow>
+</Configuration>
+"""
+
+
 @pytest.mark.integration
 def test_remote_regulation_cycle(tmp_path):
     """The last Newton iteration succeeds but remote Q control fails."""
-    from .conftest import _data_sets, _stage
-
-    data = _data_sets()
-    _stage(tmp_path, data / "input/powerflow/input_remote_reg_cycle.xml",
-           data / "raw/remote_reg_cycle.raw")
+    (tmp_path / "remote_reg_cycle.raw").write_text(_CYCLE_RAW)
+    (tmp_path / "input_remote_reg_cycle.xml").write_text(_CYCLE_XML)
     r = run_inline(
         """
         from gridpack import Session, PowerFlow
