@@ -133,8 +133,28 @@ add_custom_command(
 # Note: README.md and contingencies_nk_example.xml are static files that don't
 # need processing. They are installed directly from source locations.
 
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  COMMAND ${CMAKE_COMMAND}
+  -D INPUT:PATH="${GRIDPACK_DATA_DIR}/input/ca/input_14_remote_reg.xml"
+  -D OUTPUT:PATH="${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  -D PKG:STRING="${GRIDPACK_MATSOLVER_PKG}"
+  -P "${PROJECT_SOURCE_DIR}/cmake-modules/set_lu_solver_pkg.cmake"
+  DEPENDS "${GRIDPACK_DATA_DIR}/input/ca/input_14_remote_reg.xml"
+  )
+
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw"
+  COMMAND ${CMAKE_COMMAND} -E copy
+  ${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw
+  ${CMAKE_CURRENT_BINARY_DIR}
+  DEPENDS "${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw"
+  )
+
 add_custom_target(ca.x.input
   DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml
+  ${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw
   ${CMAKE_CURRENT_BINARY_DIR}/input_14.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_14_auto_n1.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_14_qlim.xml
@@ -179,4 +199,4 @@ set(TIMEOUT 120.0)
 gridpack_add_run_test("contingency_analysis" ca.x input_14.xml)
 gridpack_add_run_test("contingency_analysis_auto_n1" ca.x input_14_auto_n1.xml)
 gridpack_add_run_test("contingency_analysis_qlim" ca.x input_14_qlim.xml)
-
+gridpack_add_run_test("contingency_analysis_remote_reg" ca.x input_14_remote_reg.xml)

@@ -119,7 +119,14 @@ void gridpack::parser::BusParser33::parse(
     // BUS_VOLTAGE_MIN              "VOLTAGE_MIN"              float
     if (nstr > 10) data->addValue(BUS_VOLTAGE_MIN, atof(split_line[10].c_str()));
 
-    // TODO: Need to add EVHI, EVLO
+    // BUS_VOLTAGE_MAX_EMER         "EVHI"                float
+    if (nstr > 11) data->addValue(BUS_VOLTAGE_MAX_EMER,
+        atof(split_line[11].c_str()));
+
+    // BUS_VOLTAGE_MIN_EMER         "EVLO"                float
+    if (nstr > 12) data->addValue(BUS_VOLTAGE_MIN_EMER,
+        atof(split_line[12].c_str()));
+
     index++;
     stream.nextLine(line);
   }

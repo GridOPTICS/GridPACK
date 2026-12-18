@@ -32,6 +32,7 @@ int main(int argc, char **argv)
   // Initialize libraries (parallel and math)
   gridpack::Environment env(argc,argv,help);
 
+  bool solved = true;
   if (1) {
     gridpack::utility::CoarseTimer *timer =
       gridpack::utility::CoarseTimer::instance();
@@ -111,9 +112,9 @@ int main(int argc, char **argv)
     }
 
     if (useNonLinear) {
-      pf_app.nl_solve();
+      solved = pf_app.nl_solve();
     } else {
-      pf_app.solve();
+      solved = pf_app.solve();
       //pf_app.write();
     }
     pf_app.write();
@@ -139,6 +140,7 @@ int main(int argc, char **argv)
     }
   }
 
-  return 0;
+  // 3: not converged
+  return solved ? 0 : 3;
 }
 

@@ -131,8 +131,14 @@ class ExportBus34
           data->getValue(BUS_VOLTAGE_MIN,&rval);
           sprintf(ptr," %f,",rval);
           ptr += strlen(ptr);
-          // Just write default values for emergency max and min limits
-          sprintf(ptr," 1.1, 0.9\n");
+          // emergency limits, defaults when the case has none
+          double evhi, evlo;
+          if (data->getValue(BUS_VOLTAGE_MAX_EMER,&evhi) &&
+              data->getValue(BUS_VOLTAGE_MIN_EMER,&evlo)) {
+            sprintf(ptr," %f, %f\n",evhi,evlo);
+          } else {
+            sprintf(ptr," 1.1, 0.9\n");
+          }
           text_line text;
           strcpy(text.text,buf);
           text.global_idx = p_network->getGlobalBusIndex(i);

@@ -63,6 +63,7 @@
 gridpack::powerflow::PFAppModule::PFAppModule(void)
 {
   p_no_print = false;
+  p_solverTolWarned = false;
 }
 
 /**
@@ -194,7 +195,13 @@ void gridpack::powerflow::PFAppModule::readNetwork(
           } else if (ver >= 36) {
             filetype = PTI36;
           } else if (ver >= 30) {
-            filetype = PTI33;  // Fallback: treat v30-v32 as v33
+            // record layouts differ from version 33, so do not guess
+            char ebuf[512];
+            snprintf(ebuf, sizeof(ebuf), "Network file %s is RAW version %d,"
+                " which is not supported. Convert it to version 33 or later.",
+                fname.c_str(), ver);
+            if (p_comm.rank() == 0) printf("%s\n", ebuf);
+            throw gridpack::Exception(ebuf);
           }
           if (filetype != PTI23 && !p_no_print) {
             char ioBuf2[128];
@@ -568,7 +575,16 @@ bool gridpack::powerflow::PFAppModule::solve()
 #else
     gridpack::math::LinearSolver solver(*J);
 #endif
+    solver.tolerance(1.0e-12);  // default, SolutionTolerance in the input overrides
     solver.configure(cursor);
+    // the solver must resolve steps smaller than the power flow tolerance
+    if (solver.tolerance() >= p_tolerance && !p_solverTolWarned
+        && p_comm.rank() == 0) {
+      printf("Warning: LinearSolver SolutionTolerance %g is not smaller"
+          " than the power flow tolerance %g; the solution can stall just"
+          " above the tolerance\n", solver.tolerance(), p_tolerance);
+      p_solverTolWarned = true;
+    }
     timer->stop(t_csolv);
 
     // First NR iteration
@@ -762,8 +778,7 @@ bool gridpack::powerflow::PFAppModule::solve()
 
     if (iter >= p_max_iteration) ret = false;
 
-    // Record convergence summary
-    p_convergence.converged = ret;
+    // Record the Newton iteration diagnostics before checking controls.
     p_convergence.iterations = iter;
     p_convergence.finalTolerance = real(tol);
     if (!p_convergence.perIteration.empty()) {
@@ -806,7 +821,19 @@ bool gridpack::powerflow::PFAppModule::solve()
               ctrl_iter);
       p_busIO->header(ioBuf);
     }
-    if (!ireg_ok && ctrl_iter < max_ctrl_iter) {
+    ctrl_repeat = !ireg_ok;
+
+    // 1b. Reactive limits of generators that regulate a remote bus
+    if (p_qlim && !p_factory->adjustRemoteRegQ(p_qlim_deadband)) {
+      if (p_factory->remoteRegFailed()) {
+        ret = false;
+        break;
+      }
+      if (!p_no_print) {
+        sprintf(ioBuf, "Remote regulation reactive power moved to generators"
+            " (ctrl iter %d)\n", ctrl_iter);
+        p_busIO->header(ioBuf);
+      }
       ctrl_repeat = true;
     }
 
@@ -819,52 +846,69 @@ bool gridpack::powerflow::PFAppModule::solve()
           sprintf(ioBuf,"Qlim violations found at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     } else if (qlim_handled_early) {
       // Q limits were already handled during stagnation detection
-      if (ctrl_iter < max_ctrl_iter) {
+      ctrl_repeat = true;
+    }
+
+    // 2b. Return buses from a reactive limit to voltage control
+    int nback = 0;
+    if (p_qlim) {
+      bool cycling = false;
+      nback = p_factory->reholdQlimBuses(1.0e-4, cycling);
+      if (nback > 0) {
+        if (!p_no_print) {
+          sprintf(ioBuf, "%d bus(es) at a reactive limit returned to voltage"
+              " control (ctrl iter %d)\n", nback, ctrl_iter);
+          p_busIO->header(ioBuf);
+        }
         ctrl_repeat = true;
+      }
+      // repeated switching fails the solve
+      if (cycling) {
+        if (!p_no_print) {
+          p_busIO->header("Reactive limit switching repeats; not converged\n");
+        }
+        ret = false;
+        break;
       }
     }
 
+    // shunts and taps wait while a bus returns to voltage control
     // 3. Switched shunt check (NEW)
-    if (p_switchedShunt) {
+    if (p_switchedShunt && nback == 0) {
       if (!p_factory->checkSwitchedShuntViolations()) {
         if (!p_no_print) {
           sprintf(ioBuf,"Switched shunt adjustments made at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     }
 
     // 4. LTC tap adjustment check
-    if (p_ltc) {
+    if (p_ltc && nback == 0) {
       if (!p_factory->checkLTCViolations()) {
         if (!p_no_print) {
           sprintf(ioBuf,"LTC tap adjustments made at controller iter %d\n", ctrl_iter);
           p_busIO->header(ioBuf);
         }
-        if (ctrl_iter < max_ctrl_iter) {
-          ctrl_repeat = true;
-        }
+        ctrl_repeat = true;
       }
     }
 
     } // end if (ret) — controller checks only run when NR converged
 
-    // Check if max controller iterations reached
+    // Controller changes require another Newton solve.
     if (ctrl_repeat && ctrl_iter >= max_ctrl_iter) {
       if (!p_no_print) {
-        sprintf(ioBuf,"Max controller iterations (%d) reached, accepting current solution\n", max_ctrl_iter);
+        sprintf(ioBuf, "Controller iteration limit (%d) reached before convergence\n", max_ctrl_iter);
         p_busIO->header(ioBuf);
       }
-      ctrl_repeat = false;
+      ret = false;
+      break;
     }
 
     // Push final result back onto buses, but ONLY if no controller changes.
@@ -912,7 +956,7 @@ bool gridpack::powerflow::PFAppModule::solve()
           // Adjust the first generator's Pg on the area slack bus
           std::vector<std::string> gens = sbus->getGenerators();
           if (gens.size() > 0) {
-            double pg_old = sbus->getGenPOutput(gens[0]);
+            double pg_old = sbus->getGenPSchedule(gens[0]);
             double pg_new = pg_old - error;
             sbus->setGeneratorRealPower(gens[0], pg_new,
                 p_network->getBusData(lids[0]).get());
@@ -935,6 +979,8 @@ bool gridpack::powerflow::PFAppModule::solve()
   }
 
   }  // end area interchange loop
+  // Controller checks can fail after Newton convergence.
+  p_convergence.converged = ret;
   timer->stop(t_total);
   return ret;
 }
@@ -1369,6 +1415,7 @@ void gridpack::powerflow::PFAppModule::exportPSSE23(std::string &filename)
  */
 void gridpack::powerflow::PFAppModule::saveData()
 {
+  p_factory->syncGenOutput();
   p_factory->saveData();
 }
 
@@ -1379,6 +1426,7 @@ void gridpack::powerflow::PFAppModule::saveData()
  */
 void gridpack::powerflow::PFAppModule::saveDataAlsotoOrg()
 {
+  p_factory->syncGenOutput();
   p_factory->saveDataAlsotoOrg();
 }
 

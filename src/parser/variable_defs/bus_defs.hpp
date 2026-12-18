@@ -105,6 +105,18 @@
 #define BUS_VOLTAGE_MIN "BUS_VOLTAGE_MIN"
 
 /**
+ * Maximum allowable bus voltage magnitude after a contingency, in p. u.
+ * type: real float
+ */
+#define BUS_VOLTAGE_MAX_EMER "BUS_VOLTAGE_MAX_EMER"
+
+/**
+ * Minimum allowable bus voltage magnitude after a contingency, in p. u.
+ * type: real float
+ */
+#define BUS_VOLTAGE_MIN_EMER "BUS_VOLTAGE_MIN_EMER"
+
+/**
  * Owner number
  * type: integer
  */

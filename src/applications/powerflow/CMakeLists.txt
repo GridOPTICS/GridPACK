@@ -115,8 +115,28 @@ add_custom_command(
   DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/gridpack.petscrc"
   )
 
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  COMMAND ${CMAKE_COMMAND}
+  -D INPUT:PATH="${GRIDPACK_DATA_DIR}/input/powerflow/input_14_remote_reg.xml"
+  -D OUTPUT:PATH="${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml"
+  -D PKG:STRING="${GRIDPACK_MATSOLVER_PKG}"
+  -P "${PROJECT_SOURCE_DIR}/cmake-modules/set_lu_solver_pkg.cmake"
+  DEPENDS "${GRIDPACK_DATA_DIR}/input/powerflow/input_14_remote_reg.xml"
+  )
+
+add_custom_command(
+  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw"
+  COMMAND ${CMAKE_COMMAND} -E copy
+  ${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw
+  ${CMAKE_CURRENT_BINARY_DIR}
+  DEPENDS "${GRIDPACK_DATA_DIR}/raw/IEEE14_remote_reg.raw"
+  )
+
 add_custom_target(pf.x.input
   DEPENDS
+  ${CMAKE_CURRENT_BINARY_DIR}/input_14_remote_reg.xml
+  ${CMAKE_CURRENT_BINARY_DIR}/IEEE14_remote_reg.raw
   ${CMAKE_CURRENT_BINARY_DIR}/input_14.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_14_qlim.xml
   ${CMAKE_CURRENT_BINARY_DIR}/input_118.xml
@@ -137,4 +157,12 @@ install(TARGETS pf.x DESTINATION bin)
 # -------------------------------------------------------------
 gridpack_add_run_test("powerflow" pf.x "input_14.xml")
 gridpack_add_run_test("powerflow_qlim" pf.x "input_14_qlim.xml")
-
+gridpack_add_run_test("powerflow_remote_reg" pf.x "input_14_remote_reg.xml")
+# bus 6 returns from its limit to 1.07 pu
+foreach(t powerflow_remote_reg_serial powerflow_remote_reg_parallel)
+  if(TEST ${t})
+    set_tests_properties(${t} PROPERTIES
+      PASS_REGULAR_EXPRESSION "returned to voltage control.* 6 +1 +0\\.000000 +12\\.58[0-9]+.* 6 +-14\\.21[0-9]+ +1\\.070000.* 7 +-13\\.36[0-9]+ +1\\.062000"
+      FAIL_REGULAR_EXPRESSION "did NOT converge;not converged;iteration limit")
+  endif()
+endforeach()

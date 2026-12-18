@@ -339,6 +339,56 @@ class PFBus
       if (p_vMag_ptr) *p_vMag_ptr = v;
     }
     void saveIsPVState() { p_saveisPV = p_isPV; p_save2isPV = p_isPV; }
+    void setRemoteRegTarget(bool flag, double vs) {
+      p_ireg_target = flag; p_ireg_target_vs = vs;
+    }
+    bool isRemoteRegTarget() const { return p_ireg_target; }
+
+    /**
+     * Reactive power a remotely regulated bus needs to hold its voltage
+     * @return reactive power in Mvar beyond generation at this bus
+     */
+    double getRemoteRegExtraQ();
+
+    /**
+     * Reactive headroom of online generators that regulate a remote bus
+     * @param up room to QMAX in Mvar
+     * @param down room to QMIN in Mvar
+     */
+    void getRemoteRegHeadroom(double &up, double &down);
+
+    /**
+     * Change the output of generators that regulate a remote bus
+     * @param dq change in Mvar, shared by headroom and held within limits
+     */
+    void addRemoteRegQ(double dq);
+
+    /**
+     * True if generators that regulate a remote bus are beyond their limits
+     */
+    bool remoteRegOutside();
+
+    /**
+     * Stop holding voltage at a remotely regulated bus
+     * @param dir +1 if generators are at QMAX, -1 if at QMIN
+     */
+    void releaseRemoteReg(int dir);
+
+    /**
+     * Check a released bus against its setpoint
+     * @return true if generators at a limit would move the voltage back
+     */
+    bool remoteRegWrongSide(double tol);
+
+    /**
+     * Hold voltage again at a released bus
+     */
+    void reholdRemoteReg();
+
+    /**
+     * Number of times this bus took voltage control back
+     */
+    int getRemoteRegReholds() const { return p_ireg_reholds; }
     void setVoltageForIREG(double v) {
       p_v = v; p_voltage = v;
       p_type = 2; p_save_type = 2;  // Mark as PV bus
@@ -409,6 +459,85 @@ class PFBus
      * bus to its original state
      */
     void clearQlim();
+
+    /**
+     * True if the bus can hold its setpoint without the limit
+     */
+    bool canLeaveQlim(double tol);
+
+    /**
+     * Return a bus held at a reactive limit to voltage control
+     */
+    void reholdQlim();
+
+    /**
+     * Voltage setpoint of the units that regulate this bus
+     * @param busNumber number of this bus
+     * @param vset average setpoint of those units
+     * @param nbad units skipped for an invalid setpoint
+     * @return false if no unit gives a setpoint
+     */
+    bool localSetpoint(int busNumber, double &vset, int &nbad) const;
+
+    /**
+     * Share reactive power among generators at this bus
+     * @param q total in Mvar
+     * @param units indices of the units that share it
+     * @param mw MW of each unit, used as weight
+     * @param limits keep each unit within its limits
+     * @param qg unit values
+     * @return part of q that the units cannot take
+     */
+    double shareGenQ(double q, const std::vector<int> &units,
+        const std::vector<double> &mw, bool limits,
+        std::vector<double> &qg) const;
+
+    /**
+     * Solved output of each generator at this bus
+     * @param pg MW of each unit, zero if offline
+     * @param qg Mvar of each unit, zero if offline
+     */
+    void solvedGenPQ(std::vector<double> &pg, std::vector<double> &qg);
+
+    /**
+     * Set the solved generator output of the owner on a ghost copy
+     * @param pg MW of each unit; empty clears it
+     * @param qg Mvar of each unit
+     */
+    void setOwnerGenPQ(const std::vector<double> &pg,
+        const std::vector<double> &qg);
+
+    /**
+     * Generator MW as scheduled
+     * @param genId generator ID
+     * @return scheduled MW
+     */
+    double getGenPSchedule(const std::string& genId);
+
+    /**
+     * Write solved generator output to the data collection
+     * @param data data collection of this bus
+     * @param orig also replace the input MW and Mvar
+     */
+    void saveGenData(
+        boost::shared_ptr<gridpack::component::DataCollection> data,
+        bool orig);
+
+    /**
+     * Fill units in proportion to their weights, each within its limits
+     * @param q total in Mvar
+     * @param units indices of the units
+     * @param w weight of each unit, all positive
+     * @param qg unit values
+     * @return part of q that the units cannot take
+     */
+    double fillGenQ(double q, const std::vector<int> &units,
+        const std::vector<double> &w, std::vector<double> &qg) const;
+
+    /**
+     * Number of returns to voltage control
+     */
+    int getQlimReholds() const { return p_qlim_reholds; }
 
     /**
      * Save state variables inside the component to a DataCollection object.
@@ -740,6 +869,8 @@ class PFBus
     std::vector<double> p_qmax,p_qmin;
     std::vector<double> p_qmax_orig, p_qmin_orig, p_pFac_orig, p_qFac_orig;
     std::vector<double> p_rmpct;  // RMPCT: reactive power participation factor (PSS/E)
+    std::vector<double> p_mbase;  // unit MVA base
+    std::vector<double> p_ownerPg, p_ownerQg;  // owner's solved output on a ghost
     std::vector<double> p_vs;
     std::vector<int> p_ireg;          // IREG: remote regulated bus number per generator
     std::vector<std::string> p_gid;
@@ -774,6 +905,16 @@ class PFBus
     int p_ireg_remote_bus;       // remote bus number (for factory to set up pointer)
     std::string p_load_warning;  // model inconsistency found in load()
     double *p_ireg_remote_v_ptr; // pointer to remote bus voltage magnitude
+    bool p_ireg_target;          // voltage held here by remote generators
+    bool p_ireg_released;        // held voltage given up at reactive limits
+    double p_ireg_target_vs;     // voltage held here
+    int p_ireg_release_dir;      // +1 released at QMAX, -1 at QMIN
+    int p_ireg_reholds;          // times voltage control was taken back
+    int p_qlim_dir;       // +1 held at upper limit, -1 at lower, 0 none
+    double p_qlim_vset;   // voltage setpoint held before the limit
+    int p_qlim_reholds;   // returns to voltage control
+    int p_loadQlimDir;    // limit applied at load
+    double p_loadQlimVset;
 
     // Switched shunt control variables
     bool p_hasSwitchedShunt;      // true if this bus has an active switched shunt
@@ -825,7 +966,7 @@ private:
       & p_P0 & p_Q0
       & p_angle & p_voltage
       & p_pg & p_qg & p_pFac & p_qmin & p_qmax
-      & p_qmin_orig & p_qmax_orig & p_pFac_orig & p_rmpct
+      & p_qmin_orig & p_qmax_orig & p_pFac_orig & p_rmpct & p_mbase
       & p_saveQg
       & p_gstatus
       & p_vs & p_ireg & p_gid

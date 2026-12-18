@@ -15,6 +15,28 @@ functionality appears in the develop branch.
   - Dynamic Simulation
     - `dsf.x` runs `BusFault`, `LineStatus` and `GenStatus` events and
       inputs without events
+  - Power Flow
+    - Remote voltage regulation respects the reactive limits of the
+      regulating generators; the regulated bus is released at the limits
+    - Generators resume voltage control when reactive limits no longer bind
+    - `pf.x` returns exit code 3 when the power flow does not converge
+    - Regulating buses hold the generator voltage setpoint on warm start
+    - With reactive limits enabled, regulating generators share Mvar by MW
+      output or unequal RMPCT
+    - Text, CSV, saved data and RAW export report the same solved generator
+      MW and Mvar, including the slack bus
+    - A generator held at a reactive limit when the case is loaded keeps
+      that limit in later solves
+    - Power flow stops with a message for RAW versions 30 to 32, which are
+      not supported
+    - The linear solver tolerance defaults to 1.0e-12, so the solution no
+      longer stalls just above the power flow tolerance
+    - Transformer tap adjustment gives the same result on any number of
+      processes
+    - A switched shunt that stops on a detected cycle keeps its step count
+      consistent with its susceptance
+    - Emergency bus voltage limits are read from RAW files and written
+      back on export
 
 ## [3.7.0]
 - Added

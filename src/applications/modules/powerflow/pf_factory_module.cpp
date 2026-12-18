@@ -62,6 +62,7 @@ PFFactoryModule::PFFactoryModule(PFFactoryModule::NetworkPtr network)
   p_islandCount = 0;
   p_hasLoneBus = false;
   p_qlim_deadband = 0.1;
+  p_iregFailed = false;
   p_originalSlackBusIdx = -1;
   p_currentSlackBusIdx = -1;
   p_slackTransferred = false;
@@ -1181,8 +1182,188 @@ void gridpack::powerflow::PFFactoryModule::setupIREGPointers()
       rbus->setIsPV(true);
       rbus->saveIsPVState();
       rbus->setVoltageForIREG(all_vs[s]);
+      rbus->setRemoteRegTarget(true, all_vs[s]);
     }
   }
+  p_iregGen = all_gen;
+  p_iregRemote = all_remote;
+}
+
+/**
+ * Copy solved generator output from owners to ghost buses
+ */
+void gridpack::powerflow::PFFactoryModule::syncGenOutput()
+{
+  int nbus = p_network->numBuses();
+  int ntot = p_network->totalBuses();
+  if (ntot == 0) return;
+  std::vector<double> none, pg, qg;
+  // units per bus, by global bus index
+  std::vector<int> ngen(ntot, 0);
+  int i, k;
+  for (i = 0; i < nbus; i++) {
+    gridpack::powerflow::PFBus *bus = p_network->getBus(i).get();
+    bus->setOwnerGenPQ(none, none);
+    if (!p_network->getActiveBus(i)) continue;
+    ngen[p_network->getGlobalBusIndex(i)] =
+      static_cast<int>(bus->getGenerators().size());
+  }
+  p_network->communicator().sum(&ngen[0], ntot);
+  std::vector<int> off(ntot+1, 0);
+  for (i = 0; i < ntot; i++) off[i+1] = off[i] + ngen[i];
+  if (off[ntot] == 0) return;
+  std::vector<double> buf(2*off[ntot], 0.0);
+  for (i = 0; i < nbus; i++) {
+    if (!p_network->getActiveBus(i)) continue;
+    int g = p_network->getGlobalBusIndex(i);
+    if (ngen[g] == 0) continue;
+    p_network->getBus(i)->solvedGenPQ(pg, qg);
+    for (k = 0; k < ngen[g]; k++) {
+      buf[2*(off[g]+k)] = pg[k];
+      buf[2*(off[g]+k)+1] = qg[k];
+    }
+  }
+  p_network->communicator().sum(&buf[0], static_cast<int>(buf.size()));
+  for (i = 0; i < nbus; i++) {
+    if (p_network->getActiveBus(i)) continue;
+    int g = p_network->getGlobalBusIndex(i);
+    if (ngen[g] == 0) continue;
+    pg.assign(ngen[g], 0.0);
+    qg.assign(ngen[g], 0.0);
+    for (k = 0; k < ngen[g]; k++) {
+      pg[k] = buf[2*(off[g]+k)];
+      qg[k] = buf[2*(off[g]+k)+1];
+    }
+    p_network->getBus(i)->setOwnerGenPQ(pg, qg);
+  }
+}
+
+/**
+ * Move reactive power from remotely regulated buses to the generators
+ * that regulate them, and release a bus when they reach their limits
+ * @param deadband reactive power tolerance in Mvar
+ * @return true if nothing was changed
+ */
+bool gridpack::powerflow::PFFactoryModule::adjustRemoteRegQ(double deadband)
+{
+  p_iregFailed = false;
+  int ns = static_cast<int>(p_iregGen.size());
+  if (ns == 0) return true;
+  std::vector<double> up(ns, 0.0), down(ns, 0.0), extra(ns, 0.0);
+  std::vector<int> held(ns, 0), back(ns, 0), nback(ns, 0), outside(ns, 0);
+  int s, k;
+  bool ok = true;
+  // a released bus on the wrong side of its setpoint holds voltage again
+  for (s = 0; s < ns; s++) {
+    std::vector<int> idx = p_network->getLocalBusIndices(p_iregRemote[s]);
+    for (k = 0; k < static_cast<int>(idx.size()); k++) {
+      if (!p_network->getActiveBus(idx[k])) continue;
+      gridpack::powerflow::PFBus *bus = p_network->getBus(idx[k]).get();
+      if (bus->remoteRegWrongSide(1.0e-4)) back[s] = 1;
+      nback[s] = bus->getRemoteRegReholds();
+    }
+  }
+  p_network->communicator().sum(&back[0], ns);
+  p_network->communicator().sum(&nback[0], ns);
+  for (s = 0; s < ns; s++) {
+    if (!back[s]) continue;
+    ok = false;
+    std::vector<int> idx = p_network->getLocalBusIndices(p_iregRemote[s]);
+    for (k = 0; k < static_cast<int>(idx.size()); k++) {
+      gridpack::powerflow::PFBus *bus = p_network->getBus(idx[k]).get();
+      if (bus->remoteRegWrongSide(1.0e-4)) bus->reholdRemoteReg();
+    }
+  }
+  if (!ok) return false;
+  for (s = 0; s < ns; s++) {
+    std::vector<int> idx = p_network->getLocalBusIndices(p_iregGen[s]);
+    for (k = 0; k < static_cast<int>(idx.size()); k++) {
+      if (!p_network->getActiveBus(idx[k])) continue;
+      p_network->getBus(idx[k])->getRemoteRegHeadroom(up[s], down[s]);
+      if (p_network->getBus(idx[k])->remoteRegOutside()) outside[s] = 1;
+    }
+    idx = p_network->getLocalBusIndices(p_iregRemote[s]);
+    for (k = 0; k < static_cast<int>(idx.size()); k++) {
+      if (!p_network->getActiveBus(idx[k])) continue;
+      gridpack::powerflow::PFBus *bus = p_network->getBus(idx[k]).get();
+      if (bus->isRemoteRegTarget() && bus->isPV()) {
+        held[s] = 1;
+        extra[s] = bus->getRemoteRegExtraQ();
+      }
+    }
+  }
+  p_network->communicator().sum(&up[0], ns);
+  p_network->communicator().sum(&down[0], ns);
+  p_network->communicator().sum(&extra[0], ns);
+  p_network->communicator().sum(&held[0], ns);
+  p_network->communicator().sum(&outside[0], ns);
+
+  std::vector<int> done(ns, 0);
+  for (s = 0; s < ns; s++) {
+    if (done[s]) continue;
+    // all generators that regulate the same bus
+    std::vector<int> group;
+    for (k = s; k < ns; k++) {
+      if (p_iregRemote[k] == p_iregRemote[s]) {
+        group.push_back(k);
+        done[k] = 1;
+      }
+    }
+    if (!held[s] || fabs(extra[s]) <= deadband) {
+      // no correction: units still share by the common rule
+      for (k = 0; k < static_cast<int>(group.size()); k++) {
+        // a total brought back inside the limits needs another solve
+        if (outside[group[k]]) ok = false;
+        std::vector<int> idx = p_network->getLocalBusIndices(p_iregGen[group[k]]);
+        for (size_t j = 0; j < idx.size(); j++) {
+          p_network->getBus(idx[j])->addRemoteRegQ(0.0);
+        }
+      }
+      continue;
+    }
+    ok = false;
+    double q = extra[s];
+    double room = 0.0;
+    for (k = 0; k < static_cast<int>(group.size()); k++) {
+      room += q > 0.0 ? up[group[k]] : down[group[k]];
+    }
+    bool release = fabs(q) > room + deadband;
+    if (release && nback[s] >= 2) {
+      // released twice already and came back each time
+      p_iregFailed = true;
+      if (p_network->communicator().rank() == 0) {
+        printf("\nWarning: Bus %d remote regulation: no state within"
+            " generator reactive limits\n", p_iregRemote[s]);
+      }
+      continue;
+    }
+    for (k = 0; k < static_cast<int>(group.size()); k++) {
+      int g = group[k];
+      double h = q > 0.0 ? up[g] : down[g];
+      double dq = release ? h : (room > 0.0 ? fabs(q)*h/room : 0.0);
+      if (q < 0.0) dq = -dq;
+      std::vector<int> idx = p_network->getLocalBusIndices(p_iregGen[g]);
+      for (size_t j = 0; j < idx.size(); j++) {
+        p_network->getBus(idx[j])->addRemoteRegQ(dq);
+      }
+    }
+    if (release) {
+      std::vector<int> idx = p_network->getLocalBusIndices(p_iregRemote[s]);
+      for (size_t j = 0; j < idx.size(); j++) {
+        p_network->getBus(idx[j])->releaseRemoteReg(q > 0.0 ? 1 : -1);
+      }
+      if (p_network->communicator().rank() == 0) {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+            "\nWarning: Bus %d remote regulation needs %8.3f Mvar more,"
+            " generators have %8.3f, converting to PQ\n",
+            p_iregRemote[s], q, q > 0.0 ? room : -room);
+        printf("%s", buf);
+        gridpack::powerflow::PFBus::getQlimWarnings().push_back(buf);
+      }
+    }
+  }
+  return ok;
 }
 
 void gridpack::powerflow::PFFactoryModule::reportLoadWarnings()
@@ -1198,6 +1379,38 @@ void gridpack::powerflow::PFFactoryModule::reportLoadWarnings()
     printf("%s", w.c_str());
     gridpack::powerflow::PFBus::getQlimWarnings().push_back(w);
   }
+}
+
+/**
+ * Return buses at a reactive limit to voltage control
+ */
+int gridpack::powerflow::PFFactoryModule::reholdQlimBuses(double tol,
+    bool &failed)
+{
+  int nbus = p_network->numBuses();
+  int count = 0;
+  int fail = 0;
+  for (int i=0; i<nbus; i++) {
+    if (!p_network->getActiveBus(i)) continue;
+    gridpack::powerflow::PFBus *bus = p_network->getBus(i).get();
+    if (!bus->canLeaveQlim(tol)) continue;
+    if (bus->getQlimReholds() >= 2) {
+      fail = 1;
+      continue;
+    }
+    bus->reholdQlim();
+    count++;
+  }
+  p_network->communicator().sum(&count, 1);
+  p_network->communicator().max(&fail, 1);
+  failed = (fail != 0);
+  if (count > 0) {
+    p_network->updateBuses();
+    for (int i=0; i<nbus; i++) {
+      if (!p_network->getActiveBus(i)) p_network->getBus(i)->pushIsPV();
+    }
+  }
+  return count;
 }
 
 /**
@@ -1597,7 +1810,7 @@ bool PFFactoryModule::checkLTCViolations()
   int numBranch = p_network->numBranches();
   bool branch_ok = true;
   for (int i = 0; i < numBranch; i++) {
-    if (!p_network->getActiveBranch(i)) continue;
+    // ghost copies move too, their bus on another process uses the tap
     gridpack::powerflow::PFBranch *branch =
       dynamic_cast<gridpack::powerflow::PFBranch*>(p_network->getBranch(i).get());
     if (!branch->hasLTC()) continue;
@@ -1627,7 +1840,6 @@ void PFFactoryModule::clearLTCControls()
 {
   int numBranch = p_network->numBranches();
   for (int i = 0; i < numBranch; i++) {
-    if (!p_network->getActiveBranch(i)) continue;
     gridpack::powerflow::PFBranch *branch =
       dynamic_cast<gridpack::powerflow::PFBranch*>(p_network->getBranch(i).get());
     branch->resetLTC();
